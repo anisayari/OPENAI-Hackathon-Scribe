@@ -3,7 +3,12 @@ import { isProject, validId, type Project } from './project-stream';
 export type ScriptData = Project & { id?: string; title: string; content: string; targetDuration?: number };
 export type Changes = Partial<Pick<ScriptData, 'title' | 'content' | 'targetDuration'>>;
 export type SyncState = 'pending' | 'saving' | 'saved' | 'failed';
+export type DraftState = SyncState | 'local' | 'stale' | 'unavailable' | 'stale-unavailable';
 type Listener = (status: SyncState) => void;
+
+export function hasConflict(state: DraftState) {
+  return state === 'stale' || state === 'stale-unavailable';
+}
 
 interface Pending {
   changes: Changes;
@@ -138,4 +143,29 @@ export class FirestoreSync {
 
 export function useFirestoreSync() {
   return FirestoreSync;
+}
+
+export function stageDraft(
+  id: string | null, key: string, storage: Project,
+  snapshot: Pick<ScriptData, 'title' | 'content'>, state: DraftState,
+  notify: (state: DraftState) => void,
+) {
+  let backup = true;
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ...storage, ...snapshot }));
+  } catch {
+    backup = false;
+  }
+  // A full or disabled browser store cannot authorize a remote overwrite.
+  if (hasConflict(state)) return notify(backup ? 'stale' : 'stale-unavailable');
+  if (!id) return notify(backup ? 'local' : 'unavailable');
+  FirestoreSync.autoSave(id, snapshot, 1200, result => {
+    if (result === 'saved') {
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (stored?.content === snapshot.content && stored?.title === snapshot.title) sessionStorage.removeItem(key);
+      } catch { /* The remote write already succeeded. */ }
+    }
+    notify(!backup && result === 'failed' ? 'unavailable' : result);
+  });
 }

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { Suspense, useState, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FirestoreSync, type Changes, type SyncState } from '@/lib/firestore-sync';
+import { FirestoreSync, hasConflict, stageDraft, type Changes, type DraftState } from '@/lib/firestore-sync';
 import { cleanDocument, openDocument, sectionsFromEditor } from '@/lib/script-document';
 import { isProject, projectUrl, validId, type Project } from '@/lib/project-stream';
 import DocumentEditor from '@/components/DocumentEditor';
@@ -13,14 +13,14 @@ import Timeline from '@/components/Timeline';
 import ScriptImageGenerator from '@/components/ScriptImageGenerator';
 
 type Manuscript = ReturnType<typeof openDocument>;
-type Stage = SyncState | 'local' | 'stale' | 'unavailable';
-const labels: Record<Stage, string> = {
+const labels: Record<DraftState, string> = {
   pending: 'Changes pending',
   saving: 'Saving…',
   saved: 'Saved',
   failed: 'Save failed. Keep this tab open and retry.',
   local: 'Draft in this tab only',
   stale: 'Recovered edits. The server copy has changed. Check both versions before saving.',
+  'stale-unavailable': 'The server copy has changed and browser storage is unavailable. Download your edits before leaving.',
   unavailable: 'Browser storage unavailable. Download a copy before leaving.',
 };
 
@@ -37,7 +37,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
   const router = useRouter();
   const [record, setRecord] = useState<Manuscript | null>(null);
   const [problem, setProblem] = useState('');
-  const [status, setStatus] = useState<Stage>('saved');
+  const [status, setStatus] = useState<DraftState>('saved');
   const [isListening, setIsListening] = useState(false);
   const [showStoryline, setShowStoryline] = useState(true);
   const [viewMode, setViewMode] = useState<'doc' | 'timeline' | 'images' | 'preview'>('doc');
@@ -102,23 +102,9 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     latest.current = updated;
     setRecord(updated);
     const snapshot = { title: updated.title, content: updated.content };
-    let backup = true;
-    try {
-      const storage = id ? { updatedAt: original.current.updatedAt } : original.current;
-      sessionStorage.setItem(key, JSON.stringify({ ...storage, ...snapshot }));
-    } catch {
-      backup = false;
-      setStatus('unavailable');
-    }
-    if (!id || status === 'stale') return;
-    FirestoreSync.autoSave(id, snapshot, 1200, state => {
-      if (state === 'saved') {
-        try {
-          const stored = JSON.parse(sessionStorage.getItem(key) || 'null');
-          if (stored?.content === snapshot.content && stored?.title === snapshot.title) sessionStorage.removeItem(key);
-        } catch { /* The remote write already succeeded. */ }
-      }
-      if (active.current) setStatus(!backup && state === 'failed' ? 'unavailable' : state);
+    const storage = id ? { updatedAt: original.current.updatedAt } : original.current;
+    stageDraft(id, key, storage, snapshot, status, state => {
+      if (active.current) setStatus(state);
     });
   }
 
@@ -126,7 +112,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     const current = latest.current;
     if (!current || creating.current) return;
     if (id) {
-      if (status === 'stale' && !confirm('Overwrite the server copy with your recovered edits?')) return;
+      if (hasConflict(status) && !confirm('Overwrite the server copy with your recovered edits?')) return;
       setStatus('saving');
       const ok = await FirestoreSync.updateScript(id, { title: current.title, content: current.content });
       if (!ok) return setStatus('failed');
@@ -185,7 +171,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
         <button className="underline" onClick={download}>Download copy</button>
         {status !== 'saved' && <button className="px-3 py-1 bg-gray-900 text-white rounded"
           onClick={saveNow} disabled={status === 'saving'}>{id ? 'Save now' : 'Save to workspace'}</button>}
-        {status === 'stale' && <button className="underline" onClick={() => {
+        {hasConflict(status) && <button className="underline" onClick={() => {
           if (!confirm('Discard recovered edits and reopen the saved version?')) return;
           sessionStorage.removeItem(key);
           location.reload();
