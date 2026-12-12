@@ -8,27 +8,24 @@ Ce module fournit une interface unifiée pour rechercher des images sur plusieur
 
 ## 🔧 DÉPENDANCES REQUISES
 
-### Python packages (requirements.txt) :
+### Dépendances Python
 
-openai
-openai-agents
-pydantic
-aiohttp
-tenacity
+Installer dans un environnement virtuel les bibliothèques `openai`,
+`openai-agents`, `pydantic`, `aiohttp`, `tenacity` et `requests` nécessaires
+au module.
 
-requests
+### Variables locales
 
-### Variables d'environnement (.env) :
+Créer un fichier `.env` local à partir de `.env.example`. Ne renseigner que
+les fournisseurs utilisés. En production, utiliser le gestionnaire de secrets
+du service et vérifier les droits et quotas de chaque clé. Révoquer toute
+clé ou tout mot de passe déjà partagé, y compris dans l’historique Git.
 
-# # Image API Keys
-
-PEXELS_API_KEY="iA7W6ny7SrUYFSM1BwCnWUpeJ2lbuc3I6OxhOeyovgIbTknoQIjKSKma"
-
-EVERYPIXEL_API_KEY="d1iUKlwmg1VXAGheWkN0yBOqNIIlXCMDhf3eCToBUNnQf6Pm"
-
-DATAFORSEO_LOGIN="alexandre@selas.studio"
-
-DATAFORSEO_PASSWORD="45019da11ac6e04e"
+```dotenv
+PEXELS_API_KEY=
+EVERYPIXEL_API_KEY=
+DATAFORSEO_LOGIN=
+DATAFORSEO_PASSWORD=
 
 # Configuration
 
@@ -39,6 +36,8 @@ DEFAULT_BUDGET=mixed
 MAX_IMAGES_PER_SCENE=5
 
 ENABLE_TRACING=true
+
+```
 
 ## 📊 MODÈLES DE DONNÉES (Pydantic)
 

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 export async function POST() {
+  if (!process.env.OPENAI_API_KEY) return NextResponse.json({ error: 'Session unavailable.' }, { status: 503 });
   try {
     const response = await fetch('https://api.openai.com/v1/realtime/sessions', {
       method: 'POST',
@@ -15,7 +16,8 @@ export async function POST() {
     });
 
     const data = await response.json();
-    return NextResponse.json(data);
+    if (!response.ok || !data.client_secret?.value) throw new Error();
+    return NextResponse.json({ client_secret: data.client_secret }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Failed to create session:', error);
     return NextResponse.json(

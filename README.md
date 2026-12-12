@@ -1,6 +1,6 @@
 # Scribe App - AI-Powered Script Editor with Voice & Fine-Tuning
 
-A professional script editing application that combines real-time collaboration, AI voice assistance, and custom fine-tuning capabilities.
+Scribe is a shared workspace for drafting, editing and illustrating video scripts with voice input and optional AI assistance.
 
 ## 🎬 MCP YouTube Server
 
@@ -8,7 +8,7 @@ This project integrates with the [MCP YouTube Server](https://github.com/anisaya
 
 ## 🚀 Features
 
-- **Real-time Script Editing**: Collaborative document editing with Firebase sync
+- **Script editing** with tab-local drafts and per-document Firestore autosave
 - **AI Voice Assistant**: OpenAI Realtime API integration for voice interactions
 - **Custom Fine-Tuning**: Train custom GPT models on your writing style
 - **Multi-format Support**: Import scripts from PDF, DOCX, TXT files
@@ -16,90 +16,93 @@ This project integrates with the [MCP YouTube Server](https://github.com/anisaya
 
 ## 🛠 Tech Stack
 
-- **Frontend**: Next.js 15.3, React 19, TypeScript
+- **Frontend**: Next.js 15.5, React 19, TypeScript
 - **Styling**: Tailwind CSS, Radix UI components
 - **Backend**: Next.js API Routes, Firebase Admin SDK
-- **Database**: Firebase Firestore (real-time sync)
+- **Database**: Firestore through server-side routes
 - **AI Integration**: 
   - OpenAI GPT-4 for chat
   - OpenAI Realtime API for voice
   - OpenAI Fine-tuning API for custom models
 - **File Processing**: PDF.js, Mammoth.js for document parsing
 
-## 📋 Prerequisites
+## Quick start
 
-- Node.js 18+ and npm
-- OpenAI API key
-- Firebase project with Firestore enabled
-- Firebase service account credentials
+Use Node.js 24 LTS and npm. From the repository root, run
 
-## 🔧 Installation
-
-1. Clone the repository:
 ```bash
-git clone <repository-url>
-cd scribe-app
+npm ci
+npm test
+npm run typecheck
+npm run lint
+npm run build
+npm run dev -- --hostname 127.0.0.1
 ```
 
-2. Install dependencies:
-```bash
-npm install
-```
+Open [the workspace](http://127.0.0.1:3000). No credentials are needed
+for the build, automated tests or a local demonstration. Enable **Test Mode**
+before submitting a prompt to the generator. Both generation paths then
+return a sample draft without a model call, YouTube search or database write.
+This switch applies to script generation only. Voice, image generation,
+typing suggestions and training are separate features that may incur costs.
 
-3. Create `.env.local` file with your credentials:
-```env
-# Firebase Admin SDK Configuration
-FIREBASE_PROJECT_ID=your-project-id
-FIREBASE_CLIENT_EMAIL=your-service-account-email
-FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...your-key...\n-----END PRIVATE KEY-----"
+## Access and services
 
-# Firebase Client SDK Configuration
-NEXT_PUBLIC_FIREBASE_API_KEY=your-api-key
-NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=your-auth-domain
-NEXT_PUBLIC_FIREBASE_PROJECT_ID=your-project-id
-NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=your-storage-bucket
-NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=your-sender-id
-NEXT_PUBLIC_FIREBASE_APP_ID=your-app-id
+Copy `.env.example` to an ignored `.env.local` and set only the services you use.
 
-# OpenAI API Configuration
-OPENAI_API_KEY=your-openai-api-key
-```
+- Production requires an exact HTTPS `SCRIBE_ORIGIN` such as
+  `https://scribe.example.org` without a trailing slash and a random
+  `SCRIBE_PASSWORD` of 32–160 printable ASCII characters without spaces.
+  Use the login `scribe`. Preserve the original Host header at your trusted
+  reverse proxy. Browser writes must include the same Origin. Local development
+  without credentials is allowed only on loopback. Keep the dev server local.
+- Everyone with the shared password can access all scripts, delete content
+  and initiate billable requests. Use a private deployment with a request size
+  limit, rate limiting, a provider spending cap and HTTPS. Never store client
+  or customer material in a public demo.
+- Firestore uses `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL` and
+  `FIREBASE_PRIVATE_KEY` on the server. Use a least-privilege service account
+  and deny direct access from public clients. No public Firebase credentials
+  are needed. The development connectivity page performs only a read.
+- Configure `OPENAI_API_KEY` for live generation, voice or training. Confirm
+  model availability with your provider. The project still uses historical
+  preview models. For image generation configure the HTTPS
+  `CLOUD_FUNCTION_BASE_URL` separately. Remove old diagnostic files from any
+  previous deployment after reviewing your retention requirements.
+- Never commit live credentials. Replace any key or password previously
+  included in examples or Git history. Changing the current file alone cannot
+  revoke an exposed credential.
 
-4. Set up Firebase:
-   - Create a new Firebase project
-   - Enable Firestore database
-   - Download service account key and add credentials to `.env.local`
-   - Copy web app configuration to the `NEXT_PUBLIC_FIREBASE_*` variables
+## Drafts and recovery
 
-5. Run the development server:
-```bash
-npm run dev
-```
+Saved links contain an ID. Generated results that were not saved are stored
+in the current tab and opened by an opaque draft key. **Save to workspace**
+makes a draft available on other devices. **Download copy** exports the current
+document as JSON. Close the tab only after saving or downloading a copy.
+A previously shared link containing document text may still appear in old
+browser or proxy logs. Replace it with the ID-based link.
 
-Open [http://localhost:3000](http://localhost:3000) to see the application.
+Edits queue independently for each document. The workspace merges quick
+title and body changes and flushes pending updates when a tab becomes hidden.
+If the network fails, use **Save now** to retry. Check the warning before
+overwriting server changes after recovery. Keep one active editor per script.
+Concurrent edits from different devices can still overwrite each other.
+The progress channel is process-local and needs a single instance or sticky
+routing.
 
-## 🎯 How It Works
+## Training and voice
 
-### Script Editing
-- Documents are stored in Firestore and synced in real-time
-- Each script has a unique ID and updates are instantly reflected across all clients
-- Rich text editing with markdown support
+Use documents you have permission to share. Import UTF-8 TXT, DOCX or PDF
+with selectable text. Upload up to eight documents of 5 MiB each. Each needs
+100–500,000 characters and PDFs can have up to 100 pages. The importer
+preserves blank lines between paragraphs. Use only trusted documents.
+Jobs require 10–2,000 distinct examples. Keep paragraphs longer than 50
+characters. Starting a job sends examples to OpenAI after a confirmation.
+Check the provider dashboard for uploaded files and jobs before retrying.
 
-### Voice Assistant
-- Click the microphone button to start voice interaction
-- Uses OpenAI's Realtime API for natural conversation
-- Can help with writing, editing, and brainstorming
-
-### Fine-Tuning
-1. **Prepare Training Data**: Select existing scripts or upload documents
-2. **Create Training Job**: The app formats your content into training examples
-3. **Monitor Progress**: Track the status of your fine-tuning jobs
-4. **Use Custom Model**: Select your fine-tuned model for personalized AI assistance
-
-### File Upload
-- Supports PDF, DOCX, and TXT files
-- Automatically extracts text content for fine-tuning
-- Preserves formatting and structure
+Typing suggestions are off initially. Opening the assistant sends up to
+200 recent characters after a pause. Voice uses a temporary session token.
+The configured realtime voice model is independent of training job selection.
 
 ## 📁 Project Structure
 
@@ -118,7 +121,6 @@ scribe-app/
 │   ├── FineTuningPanel.tsx   # Fine-tuning UI
 │   └── FileUpload.tsx        # File upload handler
 ├── lib/
-│   ├── firebase.ts           # Firebase client config
 │   └── firebase-admin.ts     # Firebase admin config
 └── public/                   # Static assets
 ```
@@ -127,13 +129,13 @@ scribe-app/
 
 - API keys are stored in environment variables
 - Firebase Admin SDK for server-side operations
-- Client-side Firebase SDK with security rules
+- Browser requests go through the authenticated workspace
 - OpenAI API calls are proxied through API routes
 
 ## ✅ Development Status
 
 ### Completed Features
-- [x] Real-time collaborative document editing
+- [x] Document editing with recovery after interrupted saves
 - [x] Firebase Firestore integration
 - [x] OpenAI voice assistant with Realtime API
 - [x] Fine-tuning pipeline for custom models
@@ -177,7 +179,7 @@ This project is licensed under the MIT License.
 ## 🆘 Troubleshooting
 
 ### Firebase Permission Errors
-- Check that your Firebase security rules allow read/write access
+- Check Firestore access for the server service account
 - Verify service account credentials are correct
 - Ensure Firestore is enabled in your Firebase project
 

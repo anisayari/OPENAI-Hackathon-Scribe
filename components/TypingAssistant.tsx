@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Bot, Loader2, X, Lightbulb, AlertCircle } from 'lucide-react';
 import { debounce } from 'lodash';
 
@@ -18,8 +18,7 @@ interface Suggestion {
 export default function TypingAssistant({ content, onSuggestion }: TypingAssistantProps) {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
-  const [isMinimized, setIsMinimized] = useState(false);
-  const [lastTypedText, setLastTypedText] = useState('');
+  const [isMinimized, setIsMinimized] = useState(true);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Analyze content for suggestions
@@ -34,60 +33,52 @@ export default function TypingAssistant({ content, onSuggestion }: TypingAssista
       abortControllerRef.current.abort();
     }
 
-    abortControllerRef.current = new AbortController();
+    const request = new AbortController();
+    abortControllerRef.current = request;
     setIsAnalyzing(true);
 
     try {
       // Get the last paragraph or last 200 characters
-      const contextText = text.split('\n\n').pop() || text.slice(-200);
+      const contextText = text.slice(-200);
       
       const response = await fetch('/api/ai/analyze-typing', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: contextText }),
-        signal: abortControllerRef.current.signal,
+        signal: request.signal,
       });
 
       if (!response.ok) throw new Error('Failed to analyze');
 
       const data = await response.json();
-      setSuggestions(data.suggestions || []);
-    } catch (error: any) {
-      if (error.name !== 'AbortError') {
+      if (!request.signal.aborted && Array.isArray(data.suggestions)) setSuggestions(data.suggestions);
+    } catch (error) {
+      if (error instanceof Error && error.name !== 'AbortError') {
         console.error('Error analyzing content:', error);
       }
     } finally {
-      setIsAnalyzing(false);
+      if (!request.signal.aborted) setIsAnalyzing(false);
     }
   }, []);
 
-  // Debounced analysis
-  const debouncedAnalyze = useCallback(
-    debounce((text: string) => {
-      analyzeContent(text);
-    }, 1000),
-    [analyzeContent]
-  );
+  const debouncedAnalyze = useMemo(() => debounce(analyzeContent, 1000), [analyzeContent]);
 
-  // Watch for content changes
   useEffect(() => {
-    // Only analyze if the content has actually changed
-    if (content !== lastTypedText) {
-      setLastTypedText(content);
-      // Extract the current paragraph for analysis
-      const currentParagraph = content.split(/<p>|<\/p>/).filter(Boolean).pop() || '';
-      if (currentParagraph.length > 20) { // Only analyze if the paragraph is long enough
-        debouncedAnalyze(currentParagraph);
-      }
-    }
-  }, [content, lastTypedText, debouncedAnalyze]);
+    setSuggestions([]);
+    setIsAnalyzing(false);
+    if (!isMinimized && content.trim().length > 20) debouncedAnalyze(content);
+    return () => {
+      debouncedAnalyze.cancel();
+      abortControllerRef.current?.abort();
+    };
+  }, [content, isMinimized, debouncedAnalyze]);
 
   if (isMinimized) {
     return (
       <button
         onClick={() => setIsMinimized(false)}
         className="fixed bottom-4 right-4 bg-blue-600 text-white p-3 rounded-full shadow-lg hover:bg-blue-700 transition-colors"
-        title="Show AI Assistant"
+        title="Enable AI suggestions and share recent text"
       >
         <Bot className="w-5 h-5" />
       </button>
@@ -122,7 +113,7 @@ export default function TypingAssistant({ content, onSuggestion }: TypingAssista
         {suggestions.length === 0 && !isAnalyzing && (
           <div className="text-center py-8 text-gray-500">
             <Bot className="w-12 h-12 mx-auto mb-3 opacity-50" />
-            <p className="text-sm">Keep typing, and I'll provide suggestions!</p>
+            <p className="text-sm">Keep typing, and I&apos;ll provide suggestions!</p>
           </div>
         )}
 

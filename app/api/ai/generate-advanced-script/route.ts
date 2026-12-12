@@ -1,15 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { performResearch } from '@/lib/advanced-agents/research';
 import { performReasoningAndScaffolding } from '@/lib/advanced-agents/reasoning';
-import { sendAgentEvent } from '../agent-stream/route';
-import { adminDb } from '@/lib/firebase-admin';
-import { AgentStreamEvent, ProductionPlan } from '@/lib/advanced-agents/types';
+import { sendAgentEvent } from '@/lib/agent-events';
+import { insertScript } from '@/lib/firebase-admin';
+
+interface Outline {
+  name?: string; nom?: string; description?: string; contenu?: string | string[];
+  duree_max_sec?: number; duree_moyenne_sec?: number; objectifs?: string[];
+  sequences?: Array<{ objective?: string; objectif?: string; type?: string; contenu?: string;
+    visuals?: string; stake?: string; payoff?: string }>;
+}
 
 export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   
   try {
-    const { prompt, targetDuration, mcpServer, searchEnabled, sessionId } = await request.json();
+    const payload = await request.json();
+    if (payload.testMode) {
+      const { POST: simulate } = await import('../explore-topic-agents/route');
+      return simulate(new NextRequest(request.url, { method: 'POST', body: JSON.stringify(payload) }));
+    }
+    const { prompt, targetDuration, mcpServer, searchEnabled, sessionId } = payload;
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 20000 ||
+        !Number.isInteger(targetDuration) || targetDuration < 1 || targetDuration > 86400) {
+      return NextResponse.json({ error: 'Invalid generation request.' }, { status: 400 });
+    }
     
     const stream = new ReadableStream({
       async start(controller) {
@@ -26,12 +41,10 @@ export async function POST(request: NextRequest) {
           }
 
           // Phase 1: Research
-          console.log('Starting research phase...');
           let researchResult;
           try {
-            researchResult = await performResearch(prompt, prompt, null, sessionId, mcpServer);
-          } catch (error) {
-            console.warn('Research failed, continuing with empty results:', error);
+            researchResult = searchEnabled ? await performResearch(prompt, prompt, null, sessionId, mcpServer) : { webSummary: null, fileSummary: null, citations: [] };
+          } catch {
             researchResult = {
               webSummary: 'Research unavailable',
               fileSummary: 'No files processed',
@@ -66,7 +79,6 @@ export async function POST(request: NextRequest) {
             });
           }
 
-          console.log('Starting production planning phase...');
           let productionPlan;
           try {
             const reasoningResult = await performReasoningAndScaffolding(
@@ -83,8 +95,7 @@ export async function POST(request: NextRequest) {
                 productionPlan = typeof reasoningResult.finalOutput === 'string' 
                   ? JSON.parse(reasoningResult.finalOutput)
                   : reasoningResult.finalOutput;
-              } catch (parseError) {
-                console.error('Failed to parse production plan:', parseError);
+              } catch {
                 // Create a fallback production plan
                 productionPlan = {
                   sections: [
@@ -122,7 +133,6 @@ export async function POST(request: NextRequest) {
               throw new Error('No production plan generated');
             }
           } catch (error) {
-            console.error('Production planning failed:', error);
             throw error; // Re-throw to be caught by outer try-catch
           }
 
@@ -144,7 +154,7 @@ export async function POST(request: NextRequest) {
             script,
             title: productionPlan.title || 'Untitled',
             storyline: {
-              sections: productionPlan.sections.map(section => ({
+              sections: productionPlan.sections.map((section: Outline) => ({
                 nom: section.name || section.nom || 'Unnamed Section',
                 duree_sec: calculateSectionDuration(section, targetDuration),
                 objectifs: section.sequences ? section.sequences.map(seq => seq.objective || seq.objectif || '').filter(Boolean) : [],
@@ -163,8 +173,7 @@ export async function POST(request: NextRequest) {
           };
 
           try {
-            const docRef = await adminDb.collection('scripts').add(scriptData);
-            console.log('Advanced script saved to Firestore with ID:', docRef.id);
+            const docRef = await insertScript(JSON.parse(JSON.stringify(scriptData)));
             
             if (sessionId) {
               sendAgentEvent(sessionId, 'progress', { percentage: 100 });
@@ -185,8 +194,7 @@ export async function POST(request: NextRequest) {
             };
             
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(result)}\n\n`));
-          } catch (error) {
-            console.error('Error saving to Firestore:', error);
+          } catch {
             const result = {
               type: 'final',
               content: scriptData
@@ -196,7 +204,6 @@ export async function POST(request: NextRequest) {
 
           controller.close();
         } catch (error) {
-          console.error('Stream error:', error);
           controller.error(error);
         }
       },
@@ -209,25 +216,23 @@ export async function POST(request: NextRequest) {
         'Connection': 'keep-alive',
       },
     });
-  } catch (error) {
-    console.error('Error in generate-advanced-script:', error);
+  } catch {
     return NextResponse.json({ error: 'Failed to generate advanced script' }, { status: 500 });
   }
 }
 
-function convertProductionPlanToScript(plan: any, targetDuration: number): string {
+function convertProductionPlanToScript(plan: { title?: string; hook?: string; angle?: string; sections: Outline[] }, targetDuration: number): string {
   let script = '';
   let currentTime = 0;
 
   // Ensure plan exists
   if (!plan) {
-    console.error('No production plan provided');
     return 'Error: No production plan provided';
   }
 
   // Handle the VideoScaffold structure (with named sections)
   if (plan.sections && Array.isArray(plan.sections)) {
-    plan.sections.forEach((section: any) => {
+    plan.sections.forEach((section: Outline) => {
       if (section.nom === 'Hook & Introduction') {
         const duration = section.duree_max_sec || 30;
         const endTime = currentTime + duration;
@@ -248,8 +253,8 @@ function convertProductionPlanToScript(plan: any, targetDuration: number): strin
         script += `---\n\n`;
         currentTime = endTime;
       } else if (section.nom === 'Body' && section.sequences) {
-        section.sequences.forEach((sequence: any, idx: number) => {
-          const duration = Math.floor(targetDuration / section.sequences.length);
+        const duration = Math.floor(calculateSectionDuration(section, targetDuration) / Math.max(1, section.sequences.length));
+        section.sequences.forEach((sequence, idx) => {
           const endTime = currentTime + duration;
           
           // Extract a title from the objective or create a meaningful one
@@ -327,15 +332,16 @@ function convertProductionPlanToScript(plan: any, targetDuration: number): strin
   return script || 'Error: Unable to generate script from production plan';
 }
 
-function calculateSectionDuration(section: any, totalDuration: number): number {
+function calculateSectionDuration(section: Outline, totalDuration: number): number {
   // Estimate durations based on section type
   const durationMap: { [key: string]: number } = {
     'Hook & Introduction': 0.1,  // 10%
     'Ad Placement': 0.05,        // 5%
+    'Body': 0.75,
     'Body (3 Acts)': 0.75,       // 75%
     'Outro & CTA': 0.1          // 10%
   };
   
-  const percentage = durationMap[section.name] || 0.25;
+  const percentage = durationMap[section.name || section.nom || ''] || 0.25;
   return Math.floor(totalDuration * percentage);
 }

@@ -1,7 +1,8 @@
 'use client';
 
+import NextImage from 'next/image';
 import { useState } from 'react';
-import { Search, Image, X, Loader2, Download } from 'lucide-react';
+import { Search, Image as ImageIcon, X, Loader2 } from 'lucide-react';
 
 interface ImageResult {
   url: string;
@@ -23,7 +24,6 @@ export default function ImageSearch({ onImageSelect, sessionId }: ImageSearchPro
   const [query, setQuery] = useState('');
   const [images, setImages] = useState<ImageResult[]>([]);
   const [loading, setLoading] = useState(false);
-  const [selectedImage, setSelectedImage] = useState<ImageResult | null>(null);
 
   const searchImages = async () => {
     if (!query.trim()) return;
@@ -54,7 +54,6 @@ export default function ImageSearch({ onImageSelect, sessionId }: ImageSearchPro
   };
 
   const handleImageSelect = (image: ImageResult) => {
-    setSelectedImage(image);
     if (onImageSelect) {
       onImageSelect(image.url);
     }
@@ -69,7 +68,7 @@ export default function ImageSearch({ onImageSelect, sessionId }: ImageSearchPro
         className="flex items-center gap-2 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 rounded-md transition-colors"
         title="Search images"
       >
-        <Image className="w-4 h-4" />
+        <ImageIcon aria-hidden="true" className="w-4 h-4" />
         <span>Images</span>
       </button>
 
@@ -138,7 +137,7 @@ export default function ImageSearch({ onImageSelect, sessionId }: ImageSearchPro
                       className="relative group cursor-pointer"
                       onClick={() => handleImageSelect(image)}
                     >
-                      <img
+                      <NextImage unoptimized width={320} height={192} referrerPolicy="no-referrer"
                         src={image.preview_url}
                         alt={image.title}
                         className="w-full h-48 object-cover rounded-lg"

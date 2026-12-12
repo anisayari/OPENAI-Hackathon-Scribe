@@ -7,7 +7,7 @@ export async function POST(request: Request) {
   try {
     const { model } = await request.json();
 
-    if (!model) {
+    if (typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,255}$/.test(model)) {
       return NextResponse.json(
         { error: 'Model name is required' },
         { status: 400 }
@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       if (!response.ok) {
         throw new Error('Model not found');
       }
-    } catch (error) {
+    } catch {
       return NextResponse.json(
         { error: 'Invalid or inaccessible model' },
         { status: 400 }

@@ -1,48 +1,26 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { adminDb } from '@/lib/firebase-admin';
-import admin from '@/lib/firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
+import { database } from '../../../../lib/firebase-admin';
+import { failure, json, operations, parseBatch, readJson } from '../../../../lib/project-api';
 
-// Batch update multiple scripts or perform bulk operations
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
   try {
-    const { operation, scripts } = await request.json();
-    
-    if (operation === 'batch_update') {
-      const batch = adminDb.batch();
-      
-      scripts.forEach((script: any) => {
-        const docRef = adminDb.collection('scripts').doc(script.id);
-        batch.set(docRef, {
-          ...script,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-      });
-      
-      await batch.commit();
-      
-      return NextResponse.json({ success: true, updated: scripts.length });
+    const body = operations.parse(await readJson(request, 4_000_000));
+    const updatedAt = FieldValue.serverTimestamp();
+    if (body.operation === 'sync_session') {
+      const { sessionId, agentData, progress } = body;
+      if (Buffer.byteLength(JSON.stringify(agentData)) > 850000) return json({ error: 'Session too large.' }, 413);
+      await database().collection('sessions').doc(sessionId).set({ agentData, progress, updatedAt }, { merge: true });
+      return json({ success: true });
     }
-    
-    if (operation === 'sync_session') {
-      // Sync session data with agent thinking and progress
-      const { sessionId, agentData, progress } = request.body;
-      
-      const sessionRef = adminDb.collection('sessions').doc(sessionId);
-      await sessionRef.set({
-        agentData,
-        progress,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
-      
-      return NextResponse.json({ success: true });
+    const updates = parseBatch(body.scripts);
+    const db = database();
+    const batch = db.batch();
+    for (const { id, patch } of updates) {
+      batch.update(db.collection('scripts').doc(id), { ...patch, updatedAt });
     }
-    
-    return NextResponse.json({ error: 'Invalid operation' }, { status: 400 });
-  } catch (error: any) {
-    console.error('Error in sync operation:', error);
-    return NextResponse.json(
-      { error: 'Sync operation failed' },
-      { status: 500 }
-    );
+    await batch.commit();
+    return json({ success: true, updated: updates.length });
+  } catch (error) {
+    return failure(error);
   }
 }

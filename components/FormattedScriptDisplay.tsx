@@ -12,8 +12,8 @@ interface ScriptSection {
 
 interface FormattedScriptDisplayProps {
   title: string;
-  script: ScriptSection[] | string | any;
-  storyline?: any;
+  script: ScriptSection[] | string | Record<string, unknown>;
+  storyline?: { sections?: { content?: string; description?: string }[] } | null;
   duration?: number;
   onChange?: (content: string) => void;
 }
@@ -157,6 +157,7 @@ export default function FormattedScriptDisplay({
   
   // Add event listeners for selection
   useEffect(() => {
+    if (!onChange) return;
     document.addEventListener('mouseup', handleSelection);
     document.addEventListener('keyup', handleSelection);
     
@@ -164,7 +165,7 @@ export default function FormattedScriptDisplay({
       document.removeEventListener('mouseup', handleSelection);
       document.removeEventListener('keyup', handleSelection);
     };
-  }, [handleSelection]);
+  }, [handleSelection, onChange]);
   
   return (
     <div className="max-w-4xl mx-auto" ref={contentRef}>

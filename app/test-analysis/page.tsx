@@ -3,6 +3,13 @@
 import React, { useState } from 'react';
 import { mockScripts } from '@/lib/mock-data';
 
+interface Analysis {
+  _testMode?: boolean;
+  idea_details: { main_concept: string; unique_angle: string; value_proposition: string; key_points: string[] };
+  things_to_explore: { topic: string; why_interesting: string; potential_content: string }[];
+  keywords: { primary: string[]; youtube_tags: string[] };
+}
+
 export default function TestAnalysisPage() {
   const [selectedScript, setSelectedScript] = useState('spacex');
   const [customScript, setCustomScript] = useState('');
@@ -10,7 +17,7 @@ export default function TestAnalysisPage() {
   const [duration, setDuration] = useState('180');
   const [testMode, setTestMode] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<Analysis | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleAnalyze = async () => {
@@ -190,7 +197,7 @@ export default function TestAnalysisPage() {
                 <div>
                   <h3 className="font-semibold text-lg mb-2">Things to Explore</h3>
                   <div className="space-y-2">
-                    {result.things_to_explore.map((item: any, index: number) => (
+                    {result.things_to_explore.map((item, index) => (
                       <div key={index} className="bg-gray-50 p-3 rounded">
                         <p className="font-medium">{item.topic}</p>
                         <p className="text-sm text-gray-600 mt-1">{item.why_interesting}</p>

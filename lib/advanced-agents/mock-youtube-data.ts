@@ -2,6 +2,7 @@ export function getMockYouTubeResults(topic: string) {
   const cleanTopic = topic.replace(/je veux faire une vidéo sur les?/i, '').trim();
   
   return {
+    label: cleanTopic,
     searchResults: [
       {
         id: 'mock_video_1',
@@ -105,6 +106,7 @@ export function simulateYouTubeToolCalls(topic: string, sessionId?: string) {
   // Simulate search_youtube_videos
   const searchEvent = {
     tool: 'search_youtube_videos',
+    sessionId,
     results: mockData.searchResults,
     timestamp: Date.now()
   };

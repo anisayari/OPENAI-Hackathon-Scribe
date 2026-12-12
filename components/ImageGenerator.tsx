@@ -1,5 +1,6 @@
 'use client';
 
+import NextImage from 'next/image';
 import React, { useState } from 'react';
 
 interface GeneratedImage {
@@ -135,7 +136,7 @@ export default function ImageGenerator() {
         {generatedImage && (
           <div className="mt-8 space-y-4">
             <div className="border border-gray-200 rounded-lg overflow-hidden">
-              <img
+              <NextImage unoptimized width={1024} height={1024} referrerPolicy="no-referrer"
                 src={`data:image/png;base64,${generatedImage.image}`}
                 alt="Generated"
                 className="w-full"

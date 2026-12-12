@@ -20,7 +20,6 @@ function getSystemPrompt(action: string): string {
 
 export async function POST(request: Request) {
   if (!process.env.OPENAI_API_KEY) {
-    console.error('OPENAI_API_KEY is not set in the environment.');
     return NextResponse.json(
       { error: 'Server configuration error: The OPENAI_API_KEY is missing. Please ensure it is set in your .env.local file and restart the server.' },
       { status: 500 }
@@ -34,7 +33,7 @@ export async function POST(request: Request) {
   try {
     const { text, action } = await request.json();
 
-    if (!text || !action) {
+    if (typeof text !== 'string' || !text.trim() || text.length > 16000 || !['expand','rewrite','summarize','explain','translate'].includes(action)) {
       return NextResponse.json({ error: 'Missing text or action' }, { status: 400 });
     }
 
@@ -61,9 +60,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ newText });
-  } catch (error) {
-    const action = (await (request.clone().json()).catch(() => ({})))?.action || 'unknown';
-    console.error(`Error with action '${action}':`, error);
+  } catch {
     return NextResponse.json({ error: 'Failed to process request with AI.' }, { status: 500 });
   }
 } 

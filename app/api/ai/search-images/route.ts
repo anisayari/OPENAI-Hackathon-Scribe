@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
-import { adminDb } from '@/lib/firebase-admin';
+import { provider } from '@/lib/advanced-agents/openai-client';
+import { database } from '@/lib/firebase-admin';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 interface ImageResult {
   url: string;
@@ -78,8 +75,7 @@ export async function POST(request: NextRequest) {
       query
     });
 
-  } catch (error) {
-    console.error('Image search error:', error);
+  } catch {
     return NextResponse.json(
       { error: 'Failed to search images' }, 
       { status: 500 }
@@ -107,11 +103,11 @@ async function searchPexels(query: string, count: number): Promise<ImageResult[]
 
     const data = await response.json();
     
-    return data.photos.map((photo: any) => ({
+    return data.photos.map((photo: { src: { original: string; medium: string }; width: number; height: number; alt?: string; photographer: string }) => ({
       url: photo.src.original,
       preview_url: photo.src.medium,
       source: 'pexels',
-      license: 'CC0',
+      license: 'Pexels License',
       cost: 0,
       width: photo.width,
       height: photo.height,
@@ -120,8 +116,7 @@ async function searchPexels(query: string, count: number): Promise<ImageResult[]
       photographer: photo.photographer,
       source_website: 'pexels.com'
     }));
-  } catch (error) {
-    console.error('Pexels search error:', error);
+  } catch {
     return [];
   }
 }
@@ -199,8 +194,7 @@ async function searchDataForSEO(query: string, count: number): Promise<ImageResu
     // Filter based on license
     return results.filter(img => img.license !== 'premium').slice(0, count);
     
-  } catch (error) {
-    console.error('DataForSEO search error:', error);
+  } catch {
     return [];
   }
 }
@@ -209,7 +203,7 @@ async function generateAIImage(prompt: string, style: string): Promise<ImageResu
   try {
     const enhancedPrompt = `${prompt}, ${style} style, high quality, professional photography`;
     
-    const response = await openai.images.generate({
+    const response = await provider().images.generate({
       model: "dall-e-3",
       prompt: enhancedPrompt,
       size: "1024x1024",
@@ -217,7 +211,7 @@ async function generateAIImage(prompt: string, style: string): Promise<ImageResu
       n: 1
     });
 
-    if (response.data[0]?.url) {
+    if (response.data?.[0]?.url) {
       return {
         url: response.data[0].url,
         preview_url: response.data[0].url,
@@ -232,8 +226,7 @@ async function generateAIImage(prompt: string, style: string): Promise<ImageResu
         source_website: 'openai.com'
       };
     }
-  } catch (error) {
-    console.error('DALL-E generation error:', error);
+  } catch {
   }
   
   return null;
@@ -241,7 +234,7 @@ async function generateAIImage(prompt: string, style: string): Promise<ImageResu
 
 async function saveSearchToFirebase(sessionId: string, query: string, results: ImageResult[]) {
   try {
-    await adminDb.collection('imageSearches').doc(sessionId).collection('searches').add({
+    await database().collection('imageSearches').doc(sessionId).collection('searches').add({
       query,
       results: results.map(r => ({
         ...r,
@@ -250,7 +243,6 @@ async function saveSearchToFirebase(sessionId: string, query: string, results: I
       timestamp: new Date().toISOString(),
       resultsCount: results.length
     });
-  } catch (error) {
-    console.error('Firebase save error:', error);
+  } catch {
   }
 }

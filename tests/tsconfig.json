@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "skipLibCheck": true, "esModuleInterop": true,
+    "rootDir": "..", "outDir": "../.test-output"
+  },
+  "include": [
+    "../lib/agent-events.ts", "../lib/workspace.ts", "../lib/script-document.ts",
+    "../lib/firestore-sync.ts", "../lib/logger.ts", "../app/api/scripts/**/route.ts",
+    "../app/api/fine-tuning/create/route.ts", "../app/api/parse-file/route.ts"
+  ]
+}

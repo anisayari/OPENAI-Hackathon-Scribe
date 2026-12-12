@@ -1,76 +1,41 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { adminDb } from '@/lib/firebase-admin';
-import admin from '@/lib/firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
+import { database } from '../../../../lib/firebase-admin';
+import { failure, fields, json, readJson, scriptId, serialize } from '../../../../lib/project-api';
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+type Context = { params: Promise<{ id: string }> };
+async function identifier({ params }: Context) {
+  return scriptId.parse((await params).id);
+}
+
+export async function GET(_request: Request, context: Context) {
   try {
-    const { id: scriptId } = await params;
-    
-    const doc = await adminDb.collection('scripts').doc(scriptId).get();
-    
-    if (!doc.exists) {
-      return NextResponse.json({ error: 'Script not found' }, { status: 404 });
-    }
-    
+    const id = await identifier(context);
+    const doc = await database().collection('scripts').doc(id).get();
     const data = doc.data();
-    return NextResponse.json({
-      id: doc.id,
-      ...data,
-      createdAt: data?.createdAt?.toDate?.()?.toISOString() || data?.createdAt,
-      updatedAt: data?.updatedAt?.toDate?.()?.toISOString() || data?.updatedAt
-    });
-  } catch (error: any) {
-    console.error('Error fetching script:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch script' },
-      { status: 500 }
-    );
+    return data ? json(serialize(id, data)) : json({ error: 'Script missing.' }, 404);
+  } catch (error) {
+    return failure(error);
   }
 }
 
-export async function PUT(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function PUT(request: Request, context: Context) {
   try {
-    const { id: scriptId } = await params;
-    const data = await request.json();
-    
-    const updateData = {
-      ...data,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
-    };
-    
-    await adminDb.collection('scripts').doc(scriptId).set(updateData, { merge: true });
-    
-    return NextResponse.json({ success: true, id: scriptId });
-  } catch (error: any) {
-    console.error('Error updating script:', error);
-    return NextResponse.json(
-      { error: 'Failed to update script' },
-      { status: 500 }
-    );
+    const id = await identifier(context);
+    const patch = fields.parse(await readJson(request));
+    // update() fails on deleted documents. An old autosave must never recreate one.
+    await database().collection('scripts').doc(id).update({ ...patch, updatedAt: FieldValue.serverTimestamp() });
+    return json({ success: true, id });
+  } catch (error) {
+    return failure(error);
   }
 }
 
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function DELETE(_request: Request, context: Context) {
   try {
-    const { id: scriptId } = await params;
-    
-    await adminDb.collection('scripts').doc(scriptId).delete();
-    
-    return NextResponse.json({ success: true });
-  } catch (error: any) {
-    console.error('Error deleting script:', error);
-    return NextResponse.json(
-      { error: 'Failed to delete script' },
-      { status: 500 }
-    );
+    const id = await identifier(context);
+    await database().collection('scripts').doc(id).delete();
+    return json({ success: true });
+  } catch (error) {
+    return failure(error);
   }
 }

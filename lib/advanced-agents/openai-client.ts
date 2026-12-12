@@ -1,9 +1,9 @@
 import OpenAI from 'openai';
 
-if (!process.env.OPENAI_API_KEY) {
-  throw new Error('Missing OPENAI_API_KEY environment variable');
-}
+let client: OpenAI | undefined;
 
-export const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+export function provider() {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) throw new Error('The model service is not configured.');
+  return client ??= new OpenAI({ apiKey });
+}

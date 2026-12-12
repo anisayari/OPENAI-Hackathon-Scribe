@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { cleanDocument } from '@/lib/script-document';
 import SelectionMenu from './SelectionMenu';
 import TypingAssistant from './TypingAssistant';
 import ImageSearch from './ImageSearch';
@@ -19,7 +20,7 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
 
   useEffect(() => {
     if (editorRef.current && editorRef.current.innerHTML !== content) {
-      editorRef.current.innerHTML = content || '<p><br></p>';
+      editorRef.current.innerHTML = cleanDocument(content) || '<p><br></p>';
     }
   }, [content]);
 
@@ -50,7 +51,6 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
   }, []);
 
   const handleSelectionAction = async (action: string, text: string) => {
-    console.log('Selection action:', action, 'Text:', text);
     setShowSelectionMenu(false);
 
     if (action === 'research') {
@@ -81,6 +81,10 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
             const selection = window.getSelection();
             if (selection && selection.rangeCount > 0) {
               const range = selection.getRangeAt(0);
+              if (!editorRef.current.contains(range.commonAncestorContainer) || range.toString() !== text) {
+                alert('Your selection changed. Select the passage and try again.');
+                return;
+              }
               range.deleteContents();
               const lines = newText.split('\n');
               const fragment = document.createDocumentFragment();
@@ -96,12 +100,10 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
             }
           }
         }
-      } catch (error: any) {
-        console.error('Error handling selection action:', error);
-        alert(`An error occurred: ${error.message}`);
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Editor unavailable.');
       }
     } else {
-      console.log(`Action "${action}" is not yet implemented.`);
       alert(`Action "${action}" is not yet implemented.`);
     }
   };
@@ -125,7 +127,9 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
       const selection = window.getSelection();
       if (selection && selection.rangeCount > 0) {
         const range = selection.getRangeAt(0);
+        if (!editorRef.current.contains(range.commonAncestorContainer) || !/^https:\/\//i.test(imageUrl)) return;
         const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
         img.src = imageUrl;
         img.style.maxWidth = '100%';
         img.style.height = 'auto';
@@ -245,6 +249,11 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
           contentEditable
           className="px-24 py-16 min-h-[842px] focus:outline-none prose prose-lg max-w-none"
           onInput={handleInput}
+          onPaste={event => {
+            event.preventDefault();
+            document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+          }}
+          onDrop={event => event.preventDefault()}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
           onMouseUp={handleSelection}

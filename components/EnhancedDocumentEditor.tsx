@@ -1,5 +1,6 @@
 'use client';
 
+import { cleanDocument } from '@/lib/script-document';
 import React, { useState, useEffect, useRef } from 'react';
 
 interface Section {
@@ -12,10 +13,10 @@ interface Section {
 interface EnhancedDocumentEditorProps {
   content: string;
   onChange: (content: string) => void;
-  sections?: any[];
+  sections?: Section[];
 }
 
-export default function EnhancedDocumentEditor({ content, onChange, sections }: EnhancedDocumentEditorProps) {
+export default function EnhancedDocumentEditor({ content, onChange }: EnhancedDocumentEditorProps) {
   const [parsedSections, setParsedSections] = useState<Section[]>([]);
   const [selectedSection, setSelectedSection] = useState<number | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -28,7 +29,6 @@ export default function EnhancedDocumentEditor({ content, onChange, sections }: 
       // Try to parse timestamp format (00:00: content)
       const timestampRegex = /^(\d{2}:\d{2}):\s*(.+)$/gm;
       let match;
-      let lastIndex = 0;
       
       while ((match = timestampRegex.exec(content)) !== null) {
         sectionList.push({
@@ -36,7 +36,6 @@ export default function EnhancedDocumentEditor({ content, onChange, sections }: 
           content: match[2].trim(),
           title: extractTitle(match[2])
         });
-        lastIndex = match.index + match[0].length;
       }
       
       // If no timestamp format found, try to parse range format (0-300 seconds: content)
@@ -209,7 +208,7 @@ export default function EnhancedDocumentEditor({ content, onChange, sections }: 
                 suppressContentEditableWarning
                 onBlur={(e) => handleSectionEdit(index, e.currentTarget.textContent || '')}
                 className="min-h-[60px] text-gray-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 rounded p-2"
-                dangerouslySetInnerHTML={{ __html: section.content.replace(/\n/g, '<br>') }}
+                dangerouslySetInnerHTML={{ __html: cleanDocument(section.content.replace(/\n/g, '<br>')) }}
               />
             </div>
           </div>
@@ -236,7 +235,7 @@ export default function EnhancedDocumentEditor({ content, onChange, sections }: 
             suppressContentEditableWarning
             onInput={(e) => onChange(e.currentTarget.textContent || '')}
             className="min-h-[400px] text-gray-700 leading-relaxed focus:outline-none whitespace-pre-wrap"
-            dangerouslySetInnerHTML={{ __html: content }}
+            dangerouslySetInnerHTML={{ __html: cleanDocument(content) }}
           />
         </div>
       )}

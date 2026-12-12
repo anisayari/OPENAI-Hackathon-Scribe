@@ -1,5 +1,14 @@
 import { NextResponse } from 'next/server';
 
+interface Job {
+  id: string;
+  status: string;
+  model: string;
+  fine_tuned_model?: string;
+  created_at: number;
+  suffix?: string;
+}
+
 export async function GET() {
   try {
     if (!process.env.OPENAI_API_KEY) {
@@ -25,13 +34,12 @@ export async function GET() {
     
     // Filter for scribe-style jobs and format response
     const scribeJobs = data.data
-      .filter((job: any) => job.suffix === 'scribe-style')
-      .map((job: any) => ({
+      .filter((job: Job) => job.suffix === 'scribe-style')
+      .map((job: Job) => ({
         id: job.id,
         status: job.status,
         model: job.fine_tuned_model || job.model,
         created_at: job.created_at,
-        error: job.error,
       }));
 
     return NextResponse.json({ jobs: scribeJobs });

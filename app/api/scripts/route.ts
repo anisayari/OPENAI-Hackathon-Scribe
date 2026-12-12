@@ -1,62 +1,38 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { adminDb } from '@/lib/firebase-admin';
-import admin from '@/lib/firebase-admin';
+import { database, insertScript } from '../../../lib/firebase-admin';
+import { failure, fields, json, pagination, readJson, serialize } from '../../../lib/project-api';
 
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
   try {
-    const data = await request.json();
-    
-    const scriptData = {
-      ...data,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
-    };
-    
-    const docRef = await adminDb.collection('scripts').add(scriptData);
-    
-    return NextResponse.json({ 
-      success: true, 
-      id: docRef.id,
-      script: {
-        id: docRef.id,
-        ...data
-      }
-    });
-  } catch (error: any) {
-    console.error('Error creating script:', error);
-    return NextResponse.json(
-      { error: 'Failed to create script' },
-      { status: 500 }
-    );
+    const data = fields.parse(await readJson(request));
+    const { id } = await insertScript(data);
+    return json({ success: true, id, script: { ...data, id } }, 201);
+  } catch (error) {
+    return failure(error);
   }
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '10');
-    const offset = parseInt(searchParams.get('offset') || '0');
-    
-    const snapshot = await adminDb
-      .collection('scripts')
-      .orderBy('updatedAt', 'desc')
-      .limit(limit)
-      .offset(offset)
-      .get();
-    
-    const scripts = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data(),
-      createdAt: doc.data().createdAt?.toDate?.()?.toISOString() || doc.data().createdAt,
-      updatedAt: doc.data().updatedAt?.toDate?.()?.toISOString() || doc.data().updatedAt
-    }));
-    
-    return NextResponse.json({ scripts, total: snapshot.size });
-  } catch (error: any) {
-    console.error('Error fetching scripts:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch scripts' },
-      { status: 500 }
-    );
+    const { limit, offset } = pagination(request.url);
+    const index = database().collection('scripts').select('title', 'Title', 'createdAt', 'updatedAt', 'targetDuration');
+    // Previous generators wrote an ISO createdAt and omitted updatedAt.
+    // Firestore orderBy excludes missing fields, so include both indexes.
+    const pages = await Promise.all(['updatedAt', 'createdAt'].map(field =>
+      index.orderBy(field, 'desc').limit(offset + limit + 1).get()));
+    const unique = new Map(pages.flatMap(page => page.docs.map(doc => {
+      const { title, Title, targetDuration, createdAt, updatedAt } = doc.data();
+      const item = serialize(doc.id, {
+        title: typeof title === 'string' ? title : typeof Title === 'string' ? Title : 'Untitled',
+        targetDuration: Number.isFinite(targetDuration) ? targetDuration : 0,
+        createdAt, updatedAt,
+      });
+      return [doc.id, item] as const;
+    })));
+    const scripts = [...unique.values()].sort((a, b) =>
+      (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.id.localeCompare(b.id));
+    const result = scripts.slice(offset, offset + limit);
+    return json({ scripts: result, total: result.length, hasMore: scripts.length > offset + limit });
+  } catch (error) {
+    return failure(error);
   }
 }

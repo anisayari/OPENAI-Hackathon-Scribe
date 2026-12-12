@@ -1,9 +1,15 @@
 'use client'
 
+import NextImage from 'next/image';
 import React from 'react'
 import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { readProject, projectUrl, type Project } from '@/lib/project-stream'
+import { FirestoreSync } from '@/lib/firestore-sync'
 import AgentThinkingPanel from '@/components/AgentThinkingPanel'
+
+interface Listing { id: string; title: string; targetDuration: number; createdAt: string }
+interface Clip { title: string; description: string; thumbnail: string }
 
 export default function Home() {
   const router = useRouter()
@@ -14,13 +20,17 @@ export default function Home() {
   const [customScripts, setCustomScripts] = useState<File[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [testMode, setTestMode] = useState(false)
-  const [pastProjects, setPastProjects] = useState<any[]>([])
+  const [pastProjects, setPastProjects] = useState<Listing[]>([])
+  const [notice, setNotice] = useState('')
+  const [download, setDownload] = useState<Project | null>(null)
+  const generation = useRef<AbortController | null>(null)
+  const recordRequest = useRef<AbortController | null>(null)
   const [showNewProject, setShowNewProject] = useState(true)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [useAdvancedGeneration, setUseAdvancedGeneration] = useState(false)
   
   const testModePrompt = `I want to create a video about the evolution of humanoid robots from science fiction to economic revolution. The video should explore the history from early mechanical automatons to modern AI-powered humanoids like NVIDIA's Project GR00T and Tesla's Optimus. I'd like to cover key milestones, breakthrough technologies, and analyze the profound impact on the global economy, job markets, and society as we transition into an era where humanoid robots become commonplace.`
-  const [results, setResults] = useState<any[]>([])
+  const [results, setResults] = useState<Clip[]>([])
   const [isRecording, setIsRecording] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
   const [audioLevel, setAudioLevel] = useState(0)
@@ -36,15 +46,14 @@ export default function Home() {
   const recordingStartTimeRef = useRef<number | null>(null)
 
   const handleSubmit = async () => {
-    if (!prompt.trim()) {
-      return
-    }
-
+    if (!prompt.trim() || generation.current || isRecording || isTranscribing || isEnhancing) return
+    const controller = new AbortController()
+    generation.current = controller
+    setNotice('')
+    setDownload(null)
     setIsLoading(true)
     setResults([])
-    
-    // Generate session ID for agent tracking
-    const sessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const sessionId = crypto.randomUUID()
     setAgentSessionId(sessionId);
     setShowAgentPanel(true);
 
@@ -54,6 +63,7 @@ export default function Home() {
         : '/api/ai/explore-topic-agents';
         
       const response = await fetch(endpoint, {
+        signal: controller.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -66,44 +76,35 @@ export default function Home() {
         }),
       })
 
-      if (!response.ok) throw new Error('Error during exploration')
-
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('No reader available')
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const text = new TextDecoder().decode(value)
-        const lines = text.split('\n')
-        
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6))
-              if (data.type === 'youtube') {
-                setResults(prev => [...prev, data])
-              } else if (data.type === 'final') {
-                // If we have a scriptId, use it instead of passing all data in URL
-                if (data.content.scriptId) {
-                  router.push(`/doc?id=${data.content.scriptId}`)
-                } else {
-                  router.push(`/doc?data=${encodeURIComponent(JSON.stringify(data.content))}`)
-                }
-              }
-            } catch (e) {
-              console.error('Error parsing SSE:', e)
-            }
-          }
-        }
+      const project = await readProject(response, video => {
+        if (typeof video.title !== 'string') return
+        const title = video.title
+        const description = typeof video.description === 'string' ? video.description : ''
+        const thumbnail = typeof video.thumbnail === 'string' && video.thumbnail.startsWith('https://') ? video.thumbnail : ''
+        setResults(previous => [...previous, { title, description, thumbnail }])
+      })
+      if (controller.signal.aborted) return
+      try {
+        router.push(projectUrl(project))
+      } catch {
+        setDownload(project)
+        setNotice('The generated script could not be stored in this tab. Download it before leaving.')
       }
-    } catch (error) {
-      console.error('Error:', error)
-      alert('An error occurred')
+    } catch {
+      if (!controller.signal.aborted) setNotice('Could not complete the script. Your prompt is still here.')
     } finally {
+      if (generation.current === controller) generation.current = null
+      setShowAgentPanel(false)
       setIsLoading(false)
     }
+  }
+
+  const downloadResult = () => {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(download, null, 2)], { type: 'application/json' }))
+    link.download = 'scribe-result.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   }
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -113,7 +114,7 @@ export default function Home() {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSubmit()
     }
@@ -154,8 +155,7 @@ export default function Home() {
     const amplifiedLevel = Math.min(1, logLevel * 2.5)
     
     // Apply smoothing to reduce jitter
-    const currentLevel = audioLevel * 0.7 + amplifiedLevel * 0.3
-    setAudioLevel(currentLevel)
+    setAudioLevel(previous => previous * 0.7 + amplifiedLevel * 0.3)
     
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       animationFrameRef.current = requestAnimationFrame(visualizeAudio)
@@ -195,8 +195,7 @@ export default function Home() {
   // Enhanced context cleaning using AI
   const enhanceContext = async () => {
     if (!prompt.trim() || isEnhancing) return
-    
-    console.log('Starting enhancement...')
+
     setIsEnhancing(true)
     try {
       const response = await fetch('/api/ai/enhance-context', {
@@ -207,18 +206,18 @@ export default function Home() {
 
       if (response.ok) {
         const data = await response.json()
-        console.log('Enhanced text received:', data.enhancedText)
+
         if (data.enhancedText) {
           setPrompt(data.enhancedText)
         }
       } else {
-        console.error('Enhancement response not ok')
+
         // Fallback to basic enhancement
         const enhanced = enhanceTranscription(prompt)
         setPrompt(enhanced)
       }
-    } catch (error) {
-      console.error('Error enhancing context:', error)
+    } catch {
+
       // Fallback to basic enhancement
       const enhanced = enhanceTranscription(prompt)
       setPrompt(enhanced)
@@ -229,226 +228,92 @@ export default function Home() {
     }
   }
 
+  function releaseMicrophone() {
+    if (animationFrameRef.current !== null) cancelAnimationFrame(animationFrameRef.current)
+    animationFrameRef.current = null
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    const context = audioContextRef.current
+    if (context && context.state !== 'closed') void context.close().catch(() => undefined)
+    audioContextRef.current = null
+    analyserRef.current = null
+    mediaRecorderRef.current = null
+  }
+
   const startRecording = async () => {
-    console.log('🎤 [FRONTEND] startRecording called, current states:', {
-      isRecording,
-      isTranscribing,
-      isLoading,
-      isEnhancing
-    });
-    
-    if (isRecording || isTranscribing) {
-      console.log('🎤 [FRONTEND] Already recording or transcribing, aborting');
-      return;
-    }
-    
+    if (recordRequest.current || generation.current || isTranscribing) return
+    const request = new AbortController()
+    recordRequest.current = request
+    setNotice('')
     try {
-      console.log('🎤 [FRONTEND] Starting microphone access...');
-      
-      // Clean up any existing resources first
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop())
-      }
-      if (audioContextRef.current) {
-        audioContextRef.current.close()
-      }
-      
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (request.signal.aborted) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
       streamRef.current = stream
-      console.log('🎤 [FRONTEND] ✅ Microphone access granted');
-      
-      const mediaRecorder = new MediaRecorder(stream)
-      mediaRecorderRef.current = mediaRecorder
+      const recorder = new MediaRecorder(stream)
+      mediaRecorderRef.current = recorder
       chunksRef.current = []
-      
-      console.log('🎤 [FRONTEND] MediaRecorder created, supported types:', {
-        webm: MediaRecorder.isTypeSupported('audio/webm'),
-        mp4: MediaRecorder.isTypeSupported('audio/mp4'),
-        wav: MediaRecorder.isTypeSupported('audio/wav')
-      });
-
-      // Set up audio visualization
-      audioContextRef.current = new AudioContext()
-      analyserRef.current = audioContextRef.current.createAnalyser()
-      const source = audioContextRef.current.createMediaStreamSource(stream)
-      source.connect(analyserRef.current)
-      analyserRef.current.fftSize = 2048
-      analyserRef.current.smoothingTimeConstant = 0.3
-      analyserRef.current.minDecibels = -90
-      analyserRef.current.maxDecibels = -10
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          chunksRef.current.push(event.data)
-        }
+      const context = new AudioContext()
+      audioContextRef.current = context
+      analyserRef.current = context.createAnalyser()
+      context.createMediaStreamSource(stream).connect(analyserRef.current)
+      recorder.ondataavailable = event => {
+        if (event.data.size) chunksRef.current.push(event.data)
       }
-
-      mediaRecorder.onstop = async () => {
-        console.log('🎤 [FRONTEND] MediaRecorder stopped');
-        
-        // Stop visualization
-        if (animationFrameRef.current) {
-          cancelAnimationFrame(animationFrameRef.current)
-          animationFrameRef.current = null
-        }
+      recorder.onstop = async () => {
+        const duration = Date.now() - (recordingStartTimeRef.current || Date.now())
+        releaseMicrophone()
+        if (request.signal.aborted) return
+        setIsRecording(false)
         setAudioLevel(0)
-        
-        // Clean up resources
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach(track => track.stop())
-          streamRef.current = null
-        }
-        
-        if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-          try {
-            await audioContextRef.current.close()
-          } catch (e) {
-            // Ignore error
-          }
-          audioContextRef.current = null
-        }
-        
-        // Check if recording was long enough
-        const recordingDuration = recordingStartTimeRef.current ? Date.now() - recordingStartTimeRef.current : 0
-        console.log('🎤 [FRONTEND] Recording duration:', recordingDuration, 'ms');
-        console.log('🎤 [FRONTEND] Audio chunks collected:', chunksRef.current.length);
-        
-        // Process recording if we have data and it's long enough (at least 200ms)
-        if (chunksRef.current.length > 0 && recordingDuration > 200) {
-          console.log('🎤 [FRONTEND] Processing audio recording...');
+        try {
+          if (!chunksRef.current.length || duration < 200) return
           setIsTranscribing(true)
-          
-          const audioBlob = new Blob(chunksRef.current, { type: 'audio/webm' })
-          console.log('🎤 [FRONTEND] Audio blob created:', {
-            size: audioBlob.size,
-            type: audioBlob.type
-          });
-          
-          const formData = new FormData()
-          formData.append('audio', audioBlob, 'recording.webm')
-
-          try {
-            console.log('🎤 [FRONTEND] Sending to transcription API...');
-            const transcribeStart = Date.now();
-            
-            const response = await fetch('/api/audio/transcribe', {
-              method: 'POST',
-              body: formData,
-            })
-            
-            const transcribeTime = Date.now() - transcribeStart;
-            console.log('🎤 [FRONTEND] Transcription API response received in', transcribeTime, 'ms, status:', response.status);
-
-            if (response.ok) {
-              const responseData = await response.json()
-              console.log('🎤 [FRONTEND] ✅ Transcription successful:', {
-                text: responseData.text,
-                textLength: responseData.text?.length,
-                metadata: responseData.metadata
-              });
-              
-              if (responseData.text && responseData.text.trim()) {
-                console.log('🎤 [FRONTEND] Enhancing transcription...');
-                const enhancedText = enhanceTranscription(responseData.text)
-                console.log('🎤 [FRONTEND] Enhanced text:', enhancedText);
-                
-                console.log('🎤 [FRONTEND] Updating prompt state...');
-                setPrompt(prev => {
-                  const newPrompt = prev + (prev ? '\n' : '') + enhancedText;
-                  console.log('🎤 [FRONTEND] New prompt value:', newPrompt);
-                  return newPrompt;
-                });
-                
-                console.log('🎤 [FRONTEND] ✅ Prompt updated successfully');
-              } else {
-                console.warn('🎤 [FRONTEND] ⚠️ Empty transcription received');
-              }
-            } else {
-              const error = await response.json()
-              console.error('🎤 [FRONTEND] ❌ Transcription failed:', error);
-              if (error.error && error.error.includes('too short')) {
-                console.log('🎤 [FRONTEND] Recording too short error - not showing alert');
-              } else {
-                alert('Failed to transcribe audio. Please try again.')
-              }
-            }
-          } catch (error) {
-            console.error('🎤 [FRONTEND] ❌ Error during transcription:', error)
-            alert('Error occurred during transcription. Please try again.')
-          } finally {
-            console.log('🎤 [FRONTEND] Setting isTranscribing to false');
-            setIsTranscribing(false)
+          const type = recorder.mimeType || chunksRef.current[0].type
+          const audio = new Blob(chunksRef.current, { type })
+          const body = new FormData()
+          const extension = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'
+          body.set('audio', audio, 'recording.' + extension)
+          const response = await fetch('/api/audio/transcribe', { method: 'POST', body, signal: request.signal })
+          if (!response.ok) throw new Error()
+          const data = await response.json()
+          if (typeof data.text === 'string' && data.text.trim() && !request.signal.aborted) {
+            const extra = enhanceTranscription(data.text)
+            setPrompt(previous => [previous, extra].filter(Boolean).join('\n'))
           }
-        } else if (recordingDuration > 0 && recordingDuration <= 200) {
-          console.log('🎤 [FRONTEND] Recording too short, ignoring')
-        } else {
-          console.log('🎤 [FRONTEND] No audio chunks or invalid duration, ignoring')
+        } catch {
+          if (!request.signal.aborted) setNotice('Audio transcription failed. Please try again.')
+        } finally {
+          chunksRef.current = []
+          recordRequest.current = null
+          if (!request.signal.aborted) setIsTranscribing(false)
         }
-        
-        // Reset recorder reference
-        mediaRecorderRef.current = null
-        console.log('🎤 [FRONTEND] MediaRecorder reference cleared');
       }
-
-      console.log('🎤 [FRONTEND] Starting MediaRecorder...');
-      mediaRecorder.start()
+      recorder.start()
       setIsRecording(true)
       recordingStartTimeRef.current = Date.now()
-      console.log('🎤 [FRONTEND] ✅ Recording started at:', new Date().toISOString());
-      
-      // Start visualization
-      requestAnimationFrame(visualizeAudio)
-      
-    } catch (error) {
-      console.error('🎤 [FRONTEND] ❌ Error accessing microphone:', error)
-      alert('Unable to access microphone')
-      setIsRecording(false)
+      animationFrameRef.current = requestAnimationFrame(visualizeAudio)
+    } catch {
+      releaseMicrophone()
+      recordRequest.current = null
+      if (!request.signal.aborted) {
+        setNotice('Cannot record audio. Check microphone permissions.')
+        setIsRecording(false)
+      }
     }
   }
 
   const stopRecording = () => {
-    console.log('🎤 [FRONTEND] stopRecording called, recorder state:', {
-      recorderExists: !!mediaRecorderRef.current,
-      recorderState: mediaRecorderRef.current?.state,
-      isRecording
-    });
-    
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      console.log('🎤 [FRONTEND] Stopping MediaRecorder...');
-      mediaRecorderRef.current.stop()
-      setIsRecording(false)
-      console.log('🎤 [FRONTEND] MediaRecorder stop() called, isRecording set to false');
-    } else {
-      console.log('🎤 [FRONTEND] ⚠️ Cannot stop recording - recorder not in recording state');
-    }
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop()
   }
 
-  // Track state changes for debugging
-  useEffect(() => {
-    console.log('🎤 [FRONTEND] State change - isRecording:', isRecording);
-  }, [isRecording]);
-  
-  useEffect(() => {
-    console.log('🎤 [FRONTEND] State change - isTranscribing:', isTranscribing);
-  }, [isTranscribing]);
-  
-  useEffect(() => {
-    console.log('🎤 [FRONTEND] State change - prompt length:', prompt.length, 'chars');
-  }, [prompt]);
-
-  // Clean up on unmount
-  useEffect(() => {
-    return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current)
-      }
-      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-        audioContextRef.current.close()
-      }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop())
-      }
-    }
+  useEffect(() => () => {
+    generation.current?.abort()
+    recordRequest.current?.abort()
+    if (mediaRecorderRef.current) mediaRecorderRef.current.onstop = null
+    releaseMicrophone()
   }, [])
 
   // Fetch past projects
@@ -458,40 +323,33 @@ export default function Home() {
   
   const fetchPastProjects = async () => {
     try {
-      const response = await fetch('/api/scripts')
-      if (response.ok) {
-        const data = await response.json()
-        setPastProjects(data.scripts || [])
-      }
-    } catch (error) {
-      console.error('Error fetching past projects:', error)
+      const items = await FirestoreSync.listScripts()
+      setPastProjects(items.map(item => ({
+        id: String(item.id), title: String(item.title || 'Untitled Script'),
+        createdAt: String(item.createdAt || ''), targetDuration: Number(item.targetDuration) || 0,
+      })))
+    } catch {
+      setNotice('Unable to load previous scripts. Check your workspace connection.')
     }
   }
-  
-  const deleteProject = async (projectId: string) => {
-    if (!confirm('Are you sure you want to delete this project?')) return
-    
-    setDeletingId(projectId)
-    try {
-      const response = await fetch(`/api/scripts/${projectId}`, {
-        method: 'DELETE'
-      })
-      
-      if (response.ok) {
-        await fetchPastProjects()
-      } else {
-        alert('Failed to delete project')
-      }
-    } catch (error) {
-      console.error('Error deleting project:', error)
-      alert('Failed to delete project')
-    } finally {
-      setDeletingId(null)
+
+  const deleteProject = async (id: string) => {
+    if (deletingId || !confirm('Delete this script from the workspace?')) return
+    setDeletingId(id)
+    if (await FirestoreSync.deleteScript(id)) {
+      try { sessionStorage.removeItem('scribe:pending:' + id) } catch { /* Storage is optional. */ }
+      setPastProjects(items => items.filter(item => item.id !== id))
+    } else {
+      setNotice('The script could not be deleted.')
     }
+    setDeletingId(null)
   }
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
+      {notice && <div role="alert" className="p-3 text-center bg-amber-100">
+        {notice} {download && <button className="underline" onClick={downloadResult}>Download script</button>}
+      </div>}
       {/* Header */}
       <header className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -558,18 +416,7 @@ export default function Home() {
                       </svg>
                     </div>
                     
-                    <div 
-                      onClick={() => {
-                        const data = encodeURIComponent(JSON.stringify({
-                          script: project.script,
-                          title: project.title,
-                          storyline: project.storyline,
-                          targetDuration: project.targetDuration
-                        }))
-                        router.push(`/doc?data=${data}`)
-                      }}
-                      className="cursor-pointer p-6"
-                    >
+                    <a href={'/doc?id=' + encodeURIComponent(project.id)} className="block cursor-pointer p-6">
                       <h3 className="text-lg font-medium text-gray-900 truncate">
                         {project.title || 'Untitled Script'}
                       </h3>
@@ -579,7 +426,7 @@ export default function Home() {
                       <p className="mt-1 text-sm text-gray-500">
                         Duration: {Math.floor((project.targetDuration || 0) / 60)} minutes
                       </p>
-                    </div>
+                    </a>
                     
                     <button
                       onClick={(e) => {
@@ -616,7 +463,7 @@ export default function Home() {
                 <div key={index} className="p-3 rounded-lg border border-gray-200 bg-white">
                   <div className="flex gap-3">
                     {result.thumbnail && (
-                      <img
+                      <NextImage unoptimized width={96} height={64} referrerPolicy="no-referrer"
                         src={result.thumbnail}
                         alt={result.title}
                         className="w-24 h-16 object-cover rounded"
@@ -758,9 +605,9 @@ I want to create a biographical video about Marie Curie. The video should explor
                       {/* Submit button */}
                       <button
                         onClick={handleSubmit}
-                        disabled={isLoading || !prompt.trim()}
+                        disabled={isLoading || isRecording || isTranscribing || isEnhancing || !prompt.trim()}
                         className={`px-3 py-1.5 rounded text-sm font-medium transition-all ${
-                          isLoading || !prompt.trim()
+                          isLoading || isRecording || isTranscribing || isEnhancing || !prompt.trim()
                             ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
                             : 'bg-gray-900 text-white hover:bg-gray-800'
                         }`}
@@ -956,18 +803,7 @@ I want to create a biographical video about Marie Curie. The video should explor
                       </svg>
                     </div>
                     
-                    <div 
-                      onClick={() => {
-                        const data = encodeURIComponent(JSON.stringify({
-                          script: project.script,
-                          title: project.title,
-                          storyline: project.storyline,
-                          targetDuration: project.targetDuration
-                        }))
-                        router.push(`/doc?data=${data}`)
-                      }}
-                      className="cursor-pointer p-4"
-                    >
+                    <a href={'/doc?id=' + encodeURIComponent(project.id)} className="block cursor-pointer p-4">
                       <h4 className="font-medium text-gray-900 truncate">
                         {project.title || 'Untitled Script'}
                       </h4>
@@ -977,7 +813,7 @@ I want to create a biographical video about Marie Curie. The video should explor
                       <p className="text-sm text-gray-500">
                         {Math.floor((project.targetDuration || 0) / 60)} minutes
                       </p>
-                    </div>
+                    </a>
                     
                     <button
                       onClick={(e) => {
@@ -1009,7 +845,12 @@ I want to create a biographical video about Marie Curie. The video should explor
       
       {/* Agent Thinking Panel */}
       <AgentThinkingPanel 
-        isVisible={showAgentPanel} 
+        key={agentSessionId}
+        isVisible={showAgentPanel}
+        onCancel={() => {
+          generation.current?.abort()
+          setNotice('Stopped waiting. Check previous scripts before starting another generation.')
+        }}
         sessionId={agentSessionId || undefined}
       />
     </div>

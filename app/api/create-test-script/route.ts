@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
-import { adminDb } from '@/lib/firebase-admin';
+import { database } from '@/lib/firebase-admin';
 
 export async function POST() {
+  if (process.env.NODE_ENV !== 'development') return new Response(null, { status: 404 });
   try {
     const testScript = {
       title: 'Test Script for Fine-Tuning',
@@ -19,7 +20,7 @@ Finally, the last paragraph offers a reflection on what was discussed. It leaves
     };
 
     // Create the test script
-    const docRef = await adminDb.collection('scripts').add(testScript);
+    const docRef = await database().collection('scripts').add(testScript);
     
     console.log('Test script created with ID:', docRef.id);
 
@@ -28,12 +29,12 @@ Finally, the last paragraph offers a reflection on what was discussed. It leaves
       scriptId: docRef.id,
       message: 'Test script created successfully' 
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error creating test script:', error);
     return NextResponse.json(
       { 
         success: false, 
-        error: error.message 
+        error: 'Cannot create sample.'
       },
       { status: 500 }
     );

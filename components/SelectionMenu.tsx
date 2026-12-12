@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { 
-  Wand2, 
   PenTool, 
   Search, 
   Sparkles, 

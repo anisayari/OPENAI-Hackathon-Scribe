@@ -1,9 +1,6 @@
 import { NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '@/lib/advanced-agents/openai-client';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 export async function POST(request: Request) {
   try {
@@ -13,7 +10,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Text is required' }, { status: 400 });
     }
 
-    const response = await openai.chat.completions.create({
+    const response = await provider().chat.completions.create({
       model: 'gpt-4o-mini',
       messages: [
         {
@@ -43,8 +40,7 @@ Return only the enhanced text without any explanations or preamble.`
     }
 
     return NextResponse.json({ enhancedText });
-  } catch (error) {
-    console.error('Error enhancing context:', error);
+  } catch {
     return NextResponse.json({ error: 'Failed to enhance text' }, { status: 500 });
   }
 }

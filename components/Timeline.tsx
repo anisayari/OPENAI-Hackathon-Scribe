@@ -22,7 +22,7 @@ export default function Timeline({ script, totalDuration }: TimelineProps) {
     
     // Try timestamp format first (00:00: content)
     const timestampRegex = /^(\d{2}:\d{2}):\s*(.+)$/gm;
-    let matches = Array.from(scriptContent.matchAll(timestampRegex));
+    const matches = Array.from(scriptContent.matchAll(timestampRegex));
     
     if (matches.length > 0) {
       matches.forEach((match, index) => {

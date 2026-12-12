@@ -1,13 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '@/lib/advanced-agents/openai-client';
 import { mockScripts } from '@/lib/mock-data';
-import { sendAgentEvent, sendYouTubeEvent } from '../agent-stream/route';
-import { adminDb } from '@/lib/firebase-admin';
+import { sendAgentEvent, sendYouTubeEvent } from '@/lib/agent-events';
+import { insertScript } from '@/lib/firebase-admin';
 import { searchYouTubeVideos } from '@/lib/advanced-agents/youtube-mcp-helper';
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 // Simulated agent thoughts for demonstration
 const simulateAgentThinking = async (sessionId: string, prompt: string, duration: number) => {
@@ -120,36 +116,37 @@ const simulateAgentThinking = async (sessionId: string, prompt: string, duration
 };
 
 export async function POST(request: NextRequest) {
-  const encoder = new TextEncoder();
-  
   try {
     const { prompt, mcpServer, targetDuration, searchEnabled, testMode, sessionId } = await request.json();
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 20000 ||
+        !Number.isInteger(targetDuration) || targetDuration < 1 || targetDuration > 86400) {
+      return NextResponse.json({ error: 'Check the prompt and requested duration.' }, { status: 400 });
+    }
     
     const stream = new ReadableStream({
       async start(controller) {
         const encoder = new TextEncoder();
         let isStreamClosed = false;
         
-        const safeEnqueue = (data: any) => {
+        const safeEnqueue = (data: unknown) => {
           try {
             if (!isStreamClosed && controller.desiredSize !== null) {
               controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
             }
-          } catch (error) {
-            console.error('Error sending stream data:', error);
+          } catch {
             isStreamClosed = true;
           }
         };
         
         try {
           // Start agent thinking simulation if sessionId provided
-          if (sessionId) {
-            simulateAgentThinking(sessionId, prompt, targetDuration).catch(console.error);
+          if (testMode && sessionId) {
+            void simulateAgentThinking(sessionId, prompt, targetDuration).catch(() => undefined);
           }
 
           // Real YouTube MCP server integration
-          let youtubeResults = [];
-          if (mcpServer === 'youtube') {
+          const youtubeResults: Array<{ title: string; channel?: string; transcript?: string }> = [];
+          if (searchEnabled && !testMode && mcpServer === 'youtube') {
             try {
               // Send YouTube search start event
               if (sessionId) {
@@ -163,12 +160,13 @@ export async function POST(request: NextRequest) {
                 const youtubeResult = {
                   type: 'youtube',
                   id: video.id || video.videoId,
-                  title: video.title || video.snippet?.title,
+                  title: video.title || video.snippet?.title || 'Untitled',
                   description: video.description || video.snippet?.description,
                   thumbnail: video.thumbnailUrl || video.snippet?.thumbnails?.high?.url,
                   channel: video.channelTitle || video.snippet?.channelTitle,
                   publishedAt: video.publishedAt || video.snippet?.publishedAt,
                   viewCount: video.statistics?.viewCount,
+                  transcript: typeof video.transcript === 'string' ? video.transcript.slice(0, 1000) : '',
                   likeCount: video.statistics?.likeCount
                 };
                 
@@ -193,37 +191,20 @@ export async function POST(request: NextRequest) {
                 });
               }
               
-            } catch (error) {
-              console.error('YouTube MCP error:', error);
+            } catch {
               if (sessionId) {
                 sendYouTubeEvent(sessionId, 'search', { 
                   status: 'failed', 
-                  error: error.message 
+                  error: 'YouTube search unavailable'
                 });
               }
-              
-              // Fallback to mock data
-              const mockYoutubeResults = [
-                {
-                  type: 'youtube',
-                  title: `Advanced Guide: ${prompt.substring(0, 30)}`,
-                  description: 'Comprehensive tutorial with expert insights...',
-                  thumbnail: 'https://via.placeholder.com/320x180',
-                  subtitles: true
-                }
-              ];
-
-              for (const result of mockYoutubeResults) {
-                youtubeResults.push(result);
-                safeEnqueue(result);
-                await new Promise(resolve => setTimeout(resolve, 800));
-              }
+              // Never present synthetic sources as real search results.
             }
           }
 
           // Generate script with agents
-          if (searchEnabled) {
-            // Use mock data in test mode
+          {
+            // Search and generation are independent. Test mode never contacts providers.
             if (testMode) {
               await new Promise(resolve => setTimeout(resolve, 3000)); // Simulate agent processing
               
@@ -263,34 +244,10 @@ export async function POST(request: NextRequest) {
                 _agentGenerated: true
               };
 
-              // Save to Firestore
-              try {
-                const docRef = await adminDb.collection('scripts').add(scriptData);
-                console.log('Script saved to Firestore with ID:', docRef.id);
-                
-                const mockResult = {
-                  type: 'final',
-                  content: {
-                    ...scriptData,
-                    scriptId: docRef.id
-                  }
-                };
-                
-                safeEnqueue(mockResult);
-              } catch (error) {
-                console.error('Error saving to Firestore:', error);
-                // Still send the result even if save fails
-                const mockResult = {
-                  type: 'final',
-                  content: scriptData
-                };
-                
-                safeEnqueue(mockResult);
-              }
+              safeEnqueue({ type: 'final', content: scriptData });
             } else {
               // Real OpenAI API call
-              console.log('🎬 Generating comprehensive script with OpenAI...');
-              const completion = await openai.chat.completions.create({
+              const completion = await provider().chat.completions.create({
                 model: "gpt-4",
                 messages: [
                   {
@@ -361,19 +318,13 @@ Return a JSON object with this EXACT structure:
               });
 
               const responseContent = completion.choices[0].message.content || '{}';
-              console.log('🎬 OpenAI response length:', responseContent.length, 'characters');
               
               const parsedContent = JSON.parse(responseContent);
-              console.log('🎬 Parsed script structure:', {
-                hasTitle: !!parsedContent.title,
-                hasScript: !!parsedContent.script,
-                scriptType: typeof parsedContent.script,
-                scriptLength: Array.isArray(parsedContent.script) ? parsedContent.script.length : 'N/A',
-                hasStoryline: !!parsedContent.storyline
-              });
               
               const scriptData = {
-                ...parsedContent,
+                script: parsedContent.script ?? parsedContent.Script,
+                title: typeof parsedContent.title === 'string' ? parsedContent.title : prompt.slice(0, 80),
+                storyline: parsedContent.storyline ?? parsedContent.Storyline ?? parsedContent['Storyline Structure'] ?? null,
                 prompt,
                 targetDuration,
                 mcpServer,
@@ -390,8 +341,7 @@ Return a JSON object with this EXACT structure:
 
               // Save to Firestore
               try {
-                const docRef = await adminDb.collection('scripts').add(scriptData);
-                console.log('Script saved to Firestore with ID:', docRef.id);
+                const docRef = await insertScript(JSON.parse(JSON.stringify(scriptData)));
                 
                 const result = {
                   type: 'final',
@@ -402,8 +352,7 @@ Return a JSON object with this EXACT structure:
                 };
                 
                 safeEnqueue(result);
-              } catch (error) {
-                console.error('Error saving to Firestore:', error);
+              } catch {
                 // Still send the result even if save fails
                 const result = {
                   type: 'final',
@@ -417,10 +366,9 @@ Return a JSON object with this EXACT structure:
 
           isStreamClosed = true;
           controller.close();
-        } catch (error) {
-          console.error('Stream error:', error);
+        } catch {
           isStreamClosed = true;
-          controller.error(error);
+          try { controller.error(new Error('Generation failed.')); } catch { /* disconnected */ }
         }
       },
     });
@@ -432,8 +380,7 @@ Return a JSON object with this EXACT structure:
         'Connection': 'keep-alive',
       },
     });
-  } catch (error) {
-    console.error('Error in explore-topic-agents:', error);
+  } catch {
     return NextResponse.json({ error: 'Failed to explore topic' }, { status: 500 });
   }
 }

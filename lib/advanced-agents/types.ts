@@ -89,7 +89,7 @@ export type AgentStreamEvent = {
 } | {
   type: 'tool_result';
   tool_name: string;
-  tool_output: any;
+  tool_output: unknown;
 } | {
   type: 'status';
   message: string;

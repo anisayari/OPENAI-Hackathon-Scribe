@@ -1,5 +1,5 @@
-import { Agent } from '@openai/agents';
-import { mockScripts } from '../mock-data';
+import { z } from 'zod';
+import { Agent, handoff, tool } from '@openai/agents';
 import { createYouTubeCaptionsClient, YouTubeCaptionsClient } from '../mcp/youtube-captions-client';
 
 // Type definitions for agent events
@@ -13,27 +13,27 @@ export interface AgentThought {
 export interface AgentAction {
   agentName: string;
   action: string;
-  parameters: any;
+  parameters: unknown;
   timestamp: number;
 }
 
 // Event emitter for real-time updates
 export class AgentEventEmitter {
-  private handlers: Map<string, ((data: any) => void)[]> = new Map();
+  private handlers: Map<string, ((data: unknown) => void)[]> = new Map();
 
-  on(event: string, handler: (data: any) => void) {
+  on(event: string, handler: (data: unknown) => void) {
     if (!this.handlers.has(event)) {
       this.handlers.set(event, []);
     }
     this.handlers.get(event)!.push(handler);
   }
 
-  emit(event: string, data: any) {
+  emit(event: string, data: unknown) {
     const eventHandlers = this.handlers.get(event) || [];
     eventHandlers.forEach(handler => handler(data));
   }
 
-  off(event: string, handler: (data: any) => void) {
+  off(event: string, handler: (data: unknown) => void) {
     const eventHandlers = this.handlers.get(event) || [];
     const index = eventHandlers.indexOf(handler);
     if (index > -1) {
@@ -55,18 +55,13 @@ export const createResearchAgent = (emitter: AgentEventEmitter, youtubeClient?: 
     
     Always think step-by-step and explain your reasoning process.`,
     tools: [
-      {
+      tool({
         name: "search_youtube",
         description: "Search YouTube for relevant videos and content",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Search query for YouTube" },
-            max_results: { type: "number", description: "Maximum number of results" }
-          },
-          required: ["query"]
-        },
-        handler: async ({ query, max_results = 5 }) => {
+        parameters: z.object({ query: z.string(), max_results: z.number().int().min(1).max(20).nullable() }),
+        execute: async input => {
+          const query = input.query;
+          const max_results = input.max_results ?? 5;
           emitter.emit('thought', {
             agentName: 'Research Agent',
             thought: `Searching YouTube for "${query}" to find relevant video content...`,
@@ -94,10 +89,10 @@ export const createResearchAgent = (emitter: AgentEventEmitter, youtubeClient?: 
               publishedAt: video.publishedAt,
               duration: video.duration
             }));
-          } catch (error) {
+          } catch {
             emitter.emit('thought', {
               agentName: 'Research Agent',
-              thought: `YouTube search failed: ${error.message}. Using fallback data...`,
+              thought: `YouTube search failed: provider unavailable. Using fallback data...`,
               timestamp: Date.now(),
               type: 'observation'
             });
@@ -112,19 +107,14 @@ export const createResearchAgent = (emitter: AgentEventEmitter, youtubeClient?: 
             return mockResults;
           }
         }
-      },
-      {
+      }),
+      tool({
         name: "get_youtube_captions",
         description: "Get captions and transcript from a YouTube video",
-        parameters: {
-          type: "object",
-          properties: {
-            video_id: { type: "string", description: "YouTube video ID" },
-            analyze: { type: "boolean", description: "Whether to analyze the content" }
-          },
-          required: ["video_id"]
-        },
-        handler: async ({ video_id, analyze = false }) => {
+        parameters: z.object({ video_id: z.string(), analyze: z.boolean().nullable() }),
+        execute: async input => {
+          const video_id = input.video_id;
+          const analyze = input.analyze ?? false;
           emitter.emit('thought', {
             agentName: 'Research Agent',
             thought: `Fetching captions for YouTube video: ${video_id}...`,
@@ -183,33 +173,28 @@ Provide:
               duration: captionsData.captions.length > 0 ? 
                 Math.max(...captionsData.captions.map(c => c.start + c.duration)) : 0
             };
-          } catch (error) {
+          } catch {
             emitter.emit('thought', {
               agentName: 'Research Agent',
-              thought: `Failed to fetch captions: ${error.message}`,
+              thought: `Failed to fetch captions: provider unavailable`,
               timestamp: Date.now(),
               type: 'observation'
             });
 
             return {
-              error: error.message,
+              error: 'Captions unavailable.',
               video_id: video_id
             };
           }
         }
-      },
-      {
+      }),
+      tool({
         name: "search_web",
         description: "Search the web for information",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Search query" },
-            source_type: { type: "string", enum: ["general", "academic", "news"], description: "Type of sources to search" }
-          },
-          required: ["query"]
-        },
-        handler: async ({ query, source_type = "general" }) => {
+        parameters: z.object({ query: z.string(), source_type: z.enum(['general', 'academic', 'news']).nullable() }),
+        execute: async input => {
+          const query = input.query;
+          const source_type = input.source_type ?? "general";
           emitter.emit('thought', {
             agentName: 'Research Agent',
             thought: `Searching ${source_type} sources for "${query}"...`,
@@ -236,20 +221,15 @@ Provide:
 
           return mockWebResults[source_type] || mockWebResults.general;
         }
-      },
-      {
+      }),
+      tool({
         name: "search_images",
         description: "Search for relevant images for the video script",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Search query for images" },
-            count: { type: "number", description: "Number of images to find" },
-            style: { type: "string", description: "Image style preference" }
-          },
-          required: ["query"]
-        },
-        handler: async ({ query, count = 5, style = "cinematic" }) => {
+        parameters: z.object({ query: z.string(), count: z.number().int().min(1).max(20).nullable(), style: z.string().nullable() }),
+        execute: async input => {
+          const query = input.query;
+          const count = input.count ?? 5;
+          const style = input.style ?? "cinematic";
           emitter.emit('thought', {
             agentName: 'Research Agent',
             thought: `Searching for ${count} ${style} images related to "${query}"...`,
@@ -283,7 +263,7 @@ Provide:
             });
 
             return data.images;
-          } catch (error) {
+          } catch {
             emitter.emit('thought', {
               agentName: 'Research Agent',
               thought: `Image search encountered an error. Using fallback approach...`,
@@ -298,7 +278,7 @@ Provide:
             ];
           }
         }
-      }
+      })
     ]
   });
 
@@ -317,19 +297,14 @@ export const createStructureAgent = (emitter: AgentEventEmitter) => {
     
     Focus on creating engaging narratives with strong hooks and clear story arcs.`,
     tools: [
-      {
+      tool({
         name: "create_structure",
         description: "Create a video script structure",
-        parameters: {
-          type: "object",
-          properties: {
-            topic: { type: "string", description: "Main topic of the video" },
-            duration: { type: "number", description: "Target duration in seconds" },
-            style: { type: "string", description: "Video style (educational, entertainment, etc.)" }
-          },
-          required: ["topic", "duration"]
-        },
-        handler: async ({ topic, duration, style = "educational" }) => {
+        parameters: z.object({ topic: z.string(), duration: z.number().positive(), style: z.string().nullable() }),
+        execute: async input => {
+          const topic = input.topic;
+          const duration = input.duration;
+          const style = input.style ?? "educational";
           emitter.emit('thought', {
             agentName: 'Structure Agent',
             thought: `Creating a ${style} script structure for "${topic}" with ${duration}s duration...`,
@@ -356,7 +331,7 @@ export const createStructureAgent = (emitter: AgentEventEmitter) => {
 
           return structure;
         }
-      }
+      })
     ]
   });
 
@@ -375,19 +350,14 @@ export const createWritingAgent = (emitter: AgentEventEmitter) => {
     
     Write in a style that's appropriate for the target audience and platform.`,
     tools: [
-      {
+      tool({
         name: "write_section",
         description: "Write a specific section of the script",
-        parameters: {
-          type: "object",
-          properties: {
-            section: { type: "string", description: "Section name (hook, act1, etc.)" },
-            content_brief: { type: "string", description: "Brief about what to include" },
-            duration: { type: "number", description: "Duration for this section" }
-          },
-          required: ["section", "content_brief", "duration"]
-        },
-        handler: async ({ section, content_brief, duration }) => {
+        parameters: z.object({ section: z.string(), content_brief: z.string(), duration: z.number().positive() }),
+        execute: async input => {
+          const section = input.section;
+          const content_brief = input.content_brief;
+          const duration = input.duration;
           emitter.emit('thought', {
             agentName: 'Writing Agent',
             thought: `Writing ${section} section (${duration}s): ${content_brief}`,
@@ -413,20 +383,14 @@ export const createWritingAgent = (emitter: AgentEventEmitter) => {
 
           return scriptContent;
         }
-      },
-      {
+      }),
+      tool({
         name: "suggest_visuals",
         description: "Suggest visual elements and images for script sections",
-        parameters: {
-          type: "object",
-          properties: {
-            section: { type: "string", description: "Section of the script" },
-            content: { type: "string", description: "Script content for the section" },
-            imageUrls: { type: "array", items: { type: "string" }, description: "Available image URLs" }
-          },
-          required: ["section", "content"]
-        },
-        handler: async ({ section, content, imageUrls = [] }) => {
+        parameters: z.object({ section: z.string(), content: z.string(), imageUrls: z.array(z.string()).nullable() }),
+        execute: async input => {
+          const section = input.section;
+          const imageUrls = input.imageUrls ?? [];
           emitter.emit('thought', {
             agentName: 'Writing Agent',
             thought: `Suggesting visual elements for ${section} section...`,
@@ -463,7 +427,7 @@ export const createWritingAgent = (emitter: AgentEventEmitter) => {
 
           return visualSuggestions;
         }
-      }
+      })
     ]
   });
 
@@ -486,18 +450,13 @@ export const createCoordinatorAgent = (emitter: AgentEventEmitter, youtubeClient
     
     Think step-by-step and explain your coordination decisions.`,
     tools: [
-      {
+      tool({
         name: "analyze_requirements",
         description: "Analyze user requirements for script creation",
-        parameters: {
-          type: "object",
-          properties: {
-            prompt: { type: "string", description: "User's video idea/prompt" },
-            duration: { type: "number", description: "Target duration" }
-          },
-          required: ["prompt"]
-        },
-        handler: async ({ prompt, duration = 180 }) => {
+        parameters: z.object({ prompt: z.string(), duration: z.number().positive().nullable() }),
+        execute: async input => {
+          const prompt = input.prompt;
+          const duration = input.duration ?? 180;
           emitter.emit('thought', {
             agentName: 'Coordinator Agent',
             thought: `Analyzing requirements: "${prompt}" for ${duration}s video`,
@@ -522,51 +481,45 @@ export const createCoordinatorAgent = (emitter: AgentEventEmitter, youtubeClient
 
           return analysis;
         }
-      }
+      })
     ],
     handoffs: [
-      {
-        name: "delegate_to_research",
-        description: "Hand off to Research Agent for information gathering",
-        target: researchAgent,
-        handler: async (context) => {
+      handoff(researchAgent, {
+        toolNameOverride: "delegate_to_research",
+        toolDescriptionOverride: "Hand off to Research Agent for information gathering",
+        onHandoff: async () => {
           emitter.emit('thought', {
             agentName: 'Coordinator Agent',
             thought: 'Delegating to Research Agent for comprehensive information gathering...',
             timestamp: Date.now(),
             type: 'action'
           });
-          return context;
         }
-      },
-      {
-        name: "delegate_to_structure",
-        description: "Hand off to Structure Agent for script organization",
-        target: structureAgent,
-        handler: async (context) => {
+      }),
+      handoff(structureAgent, {
+        toolNameOverride: "delegate_to_structure",
+        toolDescriptionOverride: "Hand off to Structure Agent for script organization",
+        onHandoff: async () => {
           emitter.emit('thought', {
             agentName: 'Coordinator Agent',
             thought: 'Delegating to Structure Agent for optimal script organization...',
             timestamp: Date.now(),
             type: 'action'
           });
-          return context;
         }
-      },
-      {
-        name: "delegate_to_writing",
-        description: "Hand off to Writing Agent for content creation",
-        target: writingAgent,
-        handler: async (context) => {
+      }),
+      handoff(writingAgent, {
+        toolNameOverride: "delegate_to_writing",
+        toolDescriptionOverride: "Hand off to Writing Agent for content creation",
+        onHandoff: async () => {
           emitter.emit('thought', {
             agentName: 'Coordinator Agent',
             thought: 'Delegating to Writing Agent for script content creation...',
             timestamp: Date.now(),
             type: 'action'
           });
-          return context;
         }
-      }
+      })
     ]
   });
 

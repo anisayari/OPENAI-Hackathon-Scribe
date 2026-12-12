@@ -12,16 +12,17 @@ interface AgentThought {
 interface AgentAction {
   agentName: string;
   action: string;
-  parameters: any;
+  parameters: unknown;
   timestamp: number;
 }
 
 interface AgentThinkingPanelProps {
   isVisible: boolean;
+  onCancel?: () => void;
   sessionId?: string;
 }
 
-export default function AgentThinkingPanel({ isVisible, sessionId }: AgentThinkingPanelProps) {
+export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: AgentThinkingPanelProps) {
   const [thoughts, setThoughts] = useState<AgentThought[]>([]);
   const [actions, setActions] = useState<AgentAction[]>([]);
   const [activeAgent, setActiveAgent] = useState<string | null>(null);
@@ -45,13 +46,13 @@ export default function AgentThinkingPanel({ isVisible, sessionId }: AgentThinki
 
     eventSource.addEventListener('thought', (event) => {
       const thought: AgentThought = JSON.parse(event.data);
-      setThoughts(prev => [...prev, thought]);
+      setThoughts(prev => [...prev.slice(-99), thought]);
       setActiveAgent(thought.agentName);
     });
 
     eventSource.addEventListener('action', (event) => {
       const action: AgentAction = JSON.parse(event.data);
-      setActions(prev => [...prev, action]);
+      setActions(prev => [...prev.slice(-99), action]);
     });
 
     eventSource.addEventListener('agent-change', (event) => {
@@ -163,6 +164,7 @@ export default function AgentThinkingPanel({ isVisible, sessionId }: AgentThinki
               <p className="text-gray-600 mt-1">Watch as our AI agents collaborate to create your script</p>
             </div>
             <div className="flex items-center gap-4">
+              {onCancel && <button className="rounded border px-3 py-1" onClick={onCancel}>Stop waiting</button>}
               <div className="flex items-center gap-2">
                 <div className={`w-3 h-3 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
                 <span className="text-sm font-medium text-gray-700">

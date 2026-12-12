@@ -6,7 +6,7 @@ import FileUpload from './FileUpload';
 export default function SimpleFineTuning() {
   const [uploadedContent, setUploadedContent] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<{ id: string; status: string } | null>(null);
 
   const handleFilesProcessed = (content: string[]) => {
     setUploadedContent(content);
@@ -21,33 +21,16 @@ export default function SimpleFineTuning() {
     setIsLoading(true);
     try {
       // Prepare training data from uploaded content
-      const allContent = uploadedContent.join('\n\n');
-      const paragraphs = allContent
-        .split(/\n\s*\n/)
-        .filter(p => p.trim() && p.length > 50)
-        .slice(0, 20); // Limit for testing
-
-      const trainingData = [];
-      for (let i = 0; i < paragraphs.length - 1; i++) {
-        trainingData.push({
-          messages: [
-            {
-              role: "system",
-              content: "You are a professional writer. Continue writing in the same style and tone."
-            },
-            {
-              role: "user", 
-              content: paragraphs[i].trim()
-            },
-            {
-              role: "assistant",
-              content: paragraphs[i + 1].trim()
-            }
-          ]
-        });
-      }
-
-      console.log('Prepared training data:', trainingData);
+      const trainingData = uploadedContent.flatMap(document => {
+        const parts = document.split(/\n(?:[ \t]*\n)+/).map(part => part.trim()).filter(part => part.length > 50);
+        return parts.slice(1).map((answer, index) => ({ messages: [
+          { role: 'system', content: 'You are a professional writer. Continue writing in the same style and tone.' },
+          { role: 'user', content: parts[index] },
+          { role: 'assistant', content: answer },
+        ] }));
+      });
+      if (trainingData.length < 10) throw new Error('At least ten unique paragraph pairs are required.');
+      if (!confirm('Upload the examples and pay for a training job with OpenAI?')) return;
 
       const response = await fetch('/api/fine-tuning/create', {
         method: 'POST',
@@ -70,8 +53,7 @@ export default function SimpleFineTuning() {
       alert(`Fine-tuning job created! ID: ${data.id}`);
       
     } catch (error) {
-      console.error('Error:', error);
-      alert(`Error: ${error.message}`);
+      alert(`Error: ${error instanceof Error ? error.message : 'Request failed'}`);
     } finally {
       setIsLoading(false);
     }

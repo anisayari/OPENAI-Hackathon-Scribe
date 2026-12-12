@@ -89,8 +89,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       sessionId: data.id,
       clientSecret: data.client_secret,
-      session: data
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error('Error creating realtime session:', error);
     return NextResponse.json(

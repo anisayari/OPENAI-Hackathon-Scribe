@@ -1,171 +1,141 @@
-// Utility functions for syncing data with Firestore using firebase-admin
+import { isProject, validId, type Project } from './project-stream';
 
-export interface ScriptData {
-  id?: string;
-  title: string;
-  content: string;
-  script?: any[];
-  storyline?: any;
-  targetDuration?: number;
-  fullData?: any;
-  createdAt?: string;
-  updatedAt?: string;
+export type ScriptData = Project & { id?: string; title: string; content: string; targetDuration?: number };
+export type Changes = Partial<Pick<ScriptData, 'title' | 'content' | 'targetDuration'>>;
+export type SyncState = 'pending' | 'saving' | 'saved' | 'failed';
+type Listener = (status: SyncState) => void;
+
+interface Pending {
+  changes: Changes;
+  timer?: ReturnType<typeof setTimeout>;
+  inFlight?: Promise<boolean>;
+  listener?: Listener;
+}
+
+const headers = { 'Content-Type': 'application/json' };
+const pending = new Map<string, Pending>();
+const deleting = new Set<string>();
+
+function schedule(id: string, changes: Changes, delay = 2000, listener?: Listener) {
+  if (!validId(id) || deleting.has(id)) return;
+  const entry: Pending = pending.get(id) ?? { changes: {} };
+  pending.set(id, entry);
+  entry.listener = listener ?? entry.listener;
+  Object.assign(entry.changes, changes);
+  entry.listener?.('pending');
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => { void flush(id); }, delay);
+}
+
+async function write(id: string, changes: Project) {
+  const body = JSON.stringify(changes);
+  try {
+    const response = await fetch('/api/scripts/' + id, {
+      method: 'PUT', headers, body, keepalive: new Blob([body]).size < 60000,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// A document has at most one write in flight. A failed patch is retained under
+// newer edits, so a retry never overwrites newer text with the old snapshot.
+async function flush(id: string): Promise<boolean> {
+  const entry = pending.get(id);
+  if (!entry || deleting.has(id)) return !entry;
+  clearTimeout(entry.timer);
+  if (entry.inFlight) return entry.inFlight;
+  entry.inFlight = (async () => {
+    while (Object.keys(entry.changes).length) {
+      const current = entry.changes;
+      entry.changes = {};
+      entry.listener?.('saving');
+      if (!await write(id, current)) {
+        entry.changes = { ...current, ...entry.changes };
+        entry.listener?.('failed');
+        return false;
+      }
+    }
+    clearTimeout(entry.timer);
+    entry.listener?.('saved');
+    pending.delete(id);
+    return true;
+  })().finally(() => { entry.inFlight = undefined; });
+  return entry.inFlight;
 }
 
 export class FirestoreSync {
-  // Save a new script to Firestore
-  static async saveScript(data: Omit<ScriptData, 'id'>): Promise<string | null> {
+  static autoSave = schedule;
+  static flush = flush;
+  static hasPending(id: string) { return pending.has(id); }
+
+  static async saveScript(data: Project): Promise<string | null> {
     try {
-      const response = await fetch('/api/scripts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-      });
-      
-      if (response.ok) {
-        const result = await response.json();
-        return result.id;
-      }
-      
-      throw new Error('Failed to save script');
-    } catch (error) {
-      console.error('Error saving script:', error);
+      const response = await fetch('/api/scripts', { method: 'POST', headers, body: JSON.stringify(data) });
+      const result = response.ok && await response.json();
+      return validId(result?.id) ? result.id : null;
+    } catch {
       return null;
     }
   }
 
-  // Update an existing script
-  static async updateScript(id: string, data: Partial<ScriptData>): Promise<boolean> {
+  static async loadScript(id: string, signal?: AbortSignal): Promise<Project | null> {
+    if (!validId(id)) return null;
     try {
-      const response = await fetch(`/api/scripts/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-      });
-      
-      return response.ok;
-    } catch (error) {
-      console.error('Error updating script:', error);
-      return false;
-    }
-  }
-
-  // Load a script by ID
-  static async loadScript(id: string): Promise<ScriptData | null> {
-    try {
-      const response = await fetch(`/api/scripts/${id}`);
-      
-      if (response.ok) {
-        return await response.json();
-      }
-      
-      if (response.status === 404) {
-        return null;
-      }
-      
-      throw new Error('Failed to load script');
-    } catch (error) {
-      console.error('Error loading script:', error);
+      const response = await fetch('/api/scripts/' + id, { signal, cache: 'no-store' });
+      const result = response.ok && await response.json();
+      return isProject(result) && result.id === id ? result : null;
+    } catch {
       return null;
     }
   }
 
-  // Delete a script
-  static async deleteScript(id: string): Promise<boolean> {
+  static async updateScript(id: string, changes: Changes) {
+    if (!validId(id) || deleting.has(id)) return false;
+    schedule(id, changes);
+    return flush(id);
+  }
+
+  static async deleteScript(id: string) {
+    if (!validId(id) || deleting.has(id)) return false;
+    deleting.add(id);
+    const entry = pending.get(id);
+    clearTimeout(entry?.timer);
     try {
-      const response = await fetch(`/api/scripts/${id}`, {
-        method: 'DELETE'
-      });
-      
+      await entry?.inFlight;
+      const response = await fetch('/api/scripts/' + id, { method: 'DELETE' });
+      if (response.ok) pending.delete(id);
       return response.ok;
-    } catch (error) {
-      console.error('Error deleting script:', error);
+    } catch {
+      return false;
+    } finally {
+      deleting.delete(id);
+      if (pending.has(id)) void flush(id);
+    }
+  }
+
+  static async listScripts(limit = 10, offset = 0): Promise<Project[]> {
+    const response = await fetch('/api/scripts?limit=' + limit + '&offset=' + offset, { cache: 'no-store' });
+    if (!response.ok) throw new Error('Cannot load scripts.');
+    const { scripts } = await response.json();
+    if (!Array.isArray(scripts)) throw new Error('Invalid script list.');
+    return scripts.filter(script => isProject(script) && validId(script.id));
+  }
+
+  static async batchUpdate(scripts: ScriptData[]) {
+    if (!scripts.length || scripts.some(s => !validId(s.id) || deleting.has(s.id))) return false;
+    try {
+      if (!(await Promise.all(scripts.map(s => flush(s.id!)))).every(Boolean)) return false;
+      return (await fetch('/api/scripts/sync', {
+        method: 'POST', headers, body: JSON.stringify({ operation: 'batch_update', scripts }),
+      })).ok;
+    } catch {
       return false;
     }
-  }
-
-  // List all scripts
-  static async listScripts(limit: number = 10, offset: number = 0): Promise<ScriptData[]> {
-    try {
-      const response = await fetch(`/api/scripts?limit=${limit}&offset=${offset}`);
-      
-      if (response.ok) {
-        const result = await response.json();
-        return result.scripts || [];
-      }
-      
-      throw new Error('Failed to list scripts');
-    } catch (error) {
-      console.error('Error listing scripts:', error);
-      return [];
-    }
-  }
-
-  // Batch update multiple scripts
-  static async batchUpdate(scripts: ScriptData[]): Promise<boolean> {
-    try {
-      const response = await fetch('/api/scripts/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          operation: 'batch_update',
-          scripts
-        })
-      });
-      
-      return response.ok;
-    } catch (error) {
-      console.error('Error in batch update:', error);
-      return false;
-    }
-  }
-
-  // Auto-save functionality with debouncing
-  static autoSaveTimer: NodeJS.Timeout | null = null;
-  
-  static autoSave(id: string, data: Partial<ScriptData>, delay: number = 2000) {
-    if (this.autoSaveTimer) {
-      clearTimeout(this.autoSaveTimer);
-    }
-    
-    this.autoSaveTimer = setTimeout(async () => {
-      await this.updateScript(id, data);
-    }, delay);
   }
 }
 
-// Hook for real-time syncing
 export function useFirestoreSync() {
-  const saveScript = async (data: Omit<ScriptData, 'id'>) => {
-    return await FirestoreSync.saveScript(data);
-  };
-
-  const updateScript = async (id: string, data: Partial<ScriptData>) => {
-    return await FirestoreSync.updateScript(id, data);
-  };
-
-  const loadScript = async (id: string) => {
-    return await FirestoreSync.loadScript(id);
-  };
-
-  const deleteScript = async (id: string) => {
-    return await FirestoreSync.deleteScript(id);
-  };
-
-  const listScripts = async (limit?: number, offset?: number) => {
-    return await FirestoreSync.listScripts(limit, offset);
-  };
-
-  const autoSave = (id: string, data: Partial<ScriptData>, delay?: number) => {
-    FirestoreSync.autoSave(id, data, delay);
-  };
-
-  return {
-    saveScript,
-    updateScript,
-    loadScript,
-    deleteScript,
-    listScripts,
-    autoSave
-  };
+  return FirestoreSync;
 }

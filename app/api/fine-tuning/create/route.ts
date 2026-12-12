@@ -1,159 +1,50 @@
-import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { failure, json, readJson } from '../../../../lib/project-api';
+
+const message = <T extends string>(role: T) => z.object({
+  role: z.literal(role), content: z.string().trim().min(1).max(24000),
+});
+const payload = z.object({
+  model: z.literal('gpt-4o-mini-2024-07-18').default('gpt-4o-mini-2024-07-18'),
+  training_data: z.array(z.object({
+    messages: z.tuple([message('system'), message('user'), message('assistant')]),
+  })).min(10).max(2000),
+});
 
 export async function POST(request: Request) {
-  console.log('=== FINE-TUNING CREATE API CALLED ===');
-  
+  let data;
   try {
-    // Check API key
-    if (!process.env.OPENAI_API_KEY) {
-      console.error('ERROR: OpenAI API key not configured');
-      return NextResponse.json(
-        { error: 'OpenAI API key not configured' },
-        { status: 500 }
-      );
-    }
-    console.log('✓ OpenAI API key found');
-
-    // Parse request body
-    let requestBody;
-    try {
-      requestBody = await request.json();
-      console.log('Request body:', JSON.stringify(requestBody, null, 2));
-    } catch (e) {
-      console.error('ERROR parsing request body:', e);
-      return NextResponse.json(
-        { error: 'Invalid JSON in request body' },
-        { status: 400 }
-      );
-    }
-
-    const { training_data, model } = requestBody;
-    
-    console.log('Received training data:', {
-      dataLength: training_data?.length,
-      modelRequested: model,
-      sampleData: training_data?.[0],
-      allData: training_data
+    data = payload.safeParse(await readJson(request, 3_000_000));
+  } catch (error) {
+    return failure(error);
+  }
+  if (!data.success) return json({ error: 'Use 10–2,000 complete examples of up to 24,000 characters per message.' }, 400);
+  const { training_data, model } = data.data;
+  const unique = new Set(training_data.map(({ messages }) => JSON.stringify(messages.slice(1))));
+  if (unique.size !== training_data.length) return json({ error: 'Remove repeated training examples.' }, 400);
+  if (!process.env.OPENAI_API_KEY) return json({ error: 'Training is unavailable.' }, 503);
+  const headers = { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY };
+  const upload = new FormData();
+  const lines = training_data.map(sample => JSON.stringify(sample)).join('\n');
+  upload.set('purpose', 'fine-tune');
+  upload.set('file', new File([lines], 'scribe.jsonl', { type: 'application/jsonl' }));
+  try {
+    const uploaded = await fetch('https://api.openai.com/v1/files', {
+      method: 'POST', headers, body: upload, signal: AbortSignal.timeout(60000),
     });
-
-    if (!training_data || training_data.length < 1) {
-      console.error('ERROR: No training data provided');
-      return NextResponse.json(
-        { error: 'No training data provided.' },
-        { status: 400 }
-      );
-    }
-
-    // Ensure we have at least 10 examples for OpenAI fine-tuning
-    let finalTrainingData = training_data;
-    if (training_data.length < 10) {
-      // Duplicate examples to reach minimum of 10
-      const repeatsNeeded = Math.ceil(10 / training_data.length);
-      finalTrainingData = [];
-      for (let i = 0; i < repeatsNeeded; i++) {
-        finalTrainingData.push(...training_data);
-      }
-      finalTrainingData = finalTrainingData.slice(0, Math.max(10, training_data.length));
-    }
-
-    console.log('Final training data length:', finalTrainingData.length);
-
-    // Create JSONL format for OpenAI
-    const jsonlData = finalTrainingData
-      .map((example: any) => JSON.stringify(example))
-      .join('\n');
-    
-    console.log('JSONL data preview (first 500 chars):', jsonlData.substring(0, 500));
-    console.log('JSONL total length:', jsonlData.length);
-
-    // First, upload the training file
-    console.log('\n--- STEP 1: Uploading training file to OpenAI ---');
-    const formData = new FormData();
-    const blob = new Blob([jsonlData], { type: 'application/jsonl' });
-    formData.append('file', blob, 'training_data.jsonl');
-    formData.append('purpose', 'fine-tune');
-
-    const uploadResponse = await fetch('https://api.openai.com/v1/files', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
-      },
-      body: formData,
+    if (!uploaded.ok) return json({ error: 'The service rejected this file.' }, 502);
+    const training_file = (await uploaded.json()).id;
+    if (typeof training_file !== 'string' || !training_file) throw new Error();
+    const result = await fetch('https://api.openai.com/v1/fine_tuning/jobs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({ model, training_file, suffix: 'scribe-style' }),
     });
-
-    console.log('Upload response status:', uploadResponse.status);
-    const uploadResponseText = await uploadResponse.text();
-    console.log('Upload response body:', uploadResponseText);
-
-    if (!uploadResponse.ok) {
-      let error;
-      try {
-        error = JSON.parse(uploadResponseText);
-      } catch {
-        error = { error: { message: uploadResponseText } };
-      }
-      console.error('ERROR uploading file:', error);
-      throw new Error(error.error?.message || 'Failed to upload training file');
-    }
-
-    const uploadedFile = JSON.parse(uploadResponseText);
-    console.log('✓ File uploaded successfully:', uploadedFile);
-
-    // Create fine-tuning job
-    console.log('\n--- STEP 2: Creating fine-tuning job ---');
-    const fineTunePayload = {
-      training_file: uploadedFile.id,
-      model: model || 'gpt-4o-mini-2024-07-18',
-      suffix: 'scribe-style',
-    };
-    console.log('Fine-tune payload:', JSON.stringify(fineTunePayload, null, 2));
-
-    const fineTuneResponse = await fetch('https://api.openai.com/v1/fine_tuning/jobs', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(fineTunePayload),
-    });
-
-    console.log('Fine-tune response status:', fineTuneResponse.status);
-    const fineTuneResponseText = await fineTuneResponse.text();
-    console.log('Fine-tune response body:', fineTuneResponseText);
-
-    if (!fineTuneResponse.ok) {
-      let error;
-      try {
-        error = JSON.parse(fineTuneResponseText);
-      } catch {
-        error = { error: { message: fineTuneResponseText } };
-      }
-      console.error('ERROR creating fine-tuning job:', error);
-      throw new Error(error.error?.message || 'Failed to create fine-tuning job');
-    }
-
-    const fineTuneJob = JSON.parse(fineTuneResponseText);
-    console.log('✓ Fine-tuning job created successfully:', fineTuneJob);
-
-    return NextResponse.json({
-      id: fineTuneJob.id,
-      status: fineTuneJob.status,
-      model: fineTuneJob.model,
-      created_at: fineTuneJob.created_at,
-    });
-
-  } catch (error: any) {
-    console.error('=== FINE-TUNING ERROR ===');
-    console.error('Error type:', error.constructor.name);
-    console.error('Error message:', error.message);
-    console.error('Error stack:', error.stack);
-    
-    return NextResponse.json(
-      { 
-        error: `Failed to create fine-tuning job: ${error.message}`,
-        details: error.toString()
-      },
-      { status: 500 }
-    );
+    if (!result.ok) throw new Error();
+    const job = await result.json();
+    if (!job.id) throw new Error();
+    return json({ id: job.id, model: job.model, status: job.status, created_at: job.created_at });
+  } catch {
+    return json({ error: 'Submission could not be confirmed. Check provider jobs and uploaded files before retrying.' }, 502);
   }
 }

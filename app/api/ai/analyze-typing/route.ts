@@ -1,19 +1,16 @@
 import { NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '@/lib/advanced-agents/openai-client';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 export async function POST(request: Request) {
   try {
     const { text } = await request.json();
 
-    if (!text || text.length < 10) {
+    if (typeof text !== 'string' || text.length < 10 || text.length > 200) {
       return NextResponse.json({ suggestions: [] });
     }
 
-    const response = await openai.chat.completions.create({
+    const response = await provider().chat.completions.create({
       model: 'gpt-4-turbo-preview',
       messages: [
         {
@@ -48,8 +45,7 @@ Return suggestions in JSON format:
     const suggestions = JSON.parse(response.choices[0].message.content || '{"suggestions": []}');
     
     return NextResponse.json(suggestions);
-  } catch (error) {
-    console.error('Error analyzing typing:', error);
+  } catch {
     return NextResponse.json({ suggestions: [] });
   }
 }

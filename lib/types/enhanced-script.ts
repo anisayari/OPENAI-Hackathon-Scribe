@@ -66,17 +66,33 @@ export interface EnhancedScript {
     startedAt?: string;
     completedAt?: string;
   };
-  productionPlan?: any; // From advanced generation
-  researchData?: any; // From advanced generation
+  productionPlan?: unknown; // From advanced generation
+  researchData?: unknown; // From advanced generation
 }
 
 // Helper function to convert old format to enhanced format
-export function convertToEnhancedScript(data: any): Partial<EnhancedScript> {
+interface SourceOutline {
+  nom?: string; name?: string; duree_sec?: number | string; duration?: number;
+  objectifs?: string[]; objectives?: string[]; contenu?: string; content?: string; part?: string;
+}
+export interface ScriptSource {
+  script?: { timestamp?: string; content?: string; text?: string }[] | string;
+  storyline?: { sections: SourceOutline[] } | null;
+  storyline_structure?: SourceOutline[];
+  scriptId?: string | null;
+  targetDuration?: number;
+  title?: string; prompt?: string; createdAt?: string; sessionId?: string;
+  mcpServer?: 'youtube' | 'instagram' | 'tiktok';
+  _advancedGeneration?: boolean;
+  productionPlan?: unknown; researchResult?: unknown;
+}
+
+export function convertToEnhancedScript(data: ScriptSource): Partial<EnhancedScript> {
   const script: ScriptSection[] = [];
   
   // Handle different script formats
   if (Array.isArray(data.script)) {
-    script.push(...data.script.map((item: any) => ({
+    script.push(...data.script.map((item) => ({
       timestamp: item.timestamp || '00:00',
       content: item.content || item.text || '',
       visualDescription: extractVisualDescription(item.content || item.text || '')
@@ -84,7 +100,7 @@ export function convertToEnhancedScript(data: any): Partial<EnhancedScript> {
   } else if (typeof data.script === 'string') {
     // Parse string format (e.g., "0-300 seconds: content")
     const sections = data.script.split('\n\n');
-    sections.forEach(section => {
+    sections.forEach((section: string) => {
       const match = section.match(/^(\d+)-(\d+)\s*seconds?:\s*(.*)$/s);
       if (match) {
         const [, start, end, content] = match;
@@ -105,15 +121,15 @@ export function convertToEnhancedScript(data: any): Partial<EnhancedScript> {
   };
 
   if (data.storyline?.sections) {
-    storyline.sections = data.storyline.sections.map((section: any) => ({
+    storyline.sections = data.storyline.sections.map((section: SourceOutline) => ({
       name: section.nom || section.name || '',
-      duration: section.duree_sec || section.duration || 0,
+      duration: Number(section.duree_sec) || section.duration || 0,
       objectives: section.objectifs || section.objectives || [],
       content: section.contenu || section.content || '',
       visualThemes: extractVisualThemes(section)
     }));
   } else if (data.storyline_structure) {
-    storyline.sections = data.storyline_structure.map((section: any) => ({
+    storyline.sections = data.storyline_structure.map((section: SourceOutline) => ({
       name: section.part || '',
       duration: section.duration || 0,
       content: section.content || ''
@@ -152,12 +168,12 @@ function extractVisualDescription(content: string): string {
 }
 
 // Extract visual themes from section data
-function extractVisualThemes(section: any): string[] {
+function extractVisualThemes(section: SourceOutline): string[] {
   const themes: string[] = [];
   
   // Extract from objectives
   if (section.objectifs || section.objectives) {
-    const objectives = section.objectifs || section.objectives;
+    const objectives = section.objectifs || section.objectives || [];
     themes.push(...objectives.slice(0, 3));
   }
   

@@ -1,30 +1,16 @@
-import { Tool } from '@openai/agents';
+import { z } from 'zod';
+import { tool, Tool } from '@openai/agents';
 import { createYouTubeCaptionsClient } from '../mcp/youtube-captions-client';
 
 export function youtubeTool(): Tool {
   const client = createYouTubeCaptionsClient();
   
-  return {
+  return tool({
     name: 'youtube_search',
-    description: 'Search YouTube videos and get their transcripts for research purposes',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: {
-          type: 'string',
-          description: 'The search query for YouTube videos'
-        },
-        maxResults: {
-          type: 'number',
-          description: 'Maximum number of videos to search (default: 3)',
-          default: 3
-        }
-      },
-      required: ['query']
-    },
-    execute: async (args: { query: string; maxResults?: number }) => {
+    description: 'Search YouTube videos and get transcripts for research.',
+    parameters: z.object({ query: z.string().min(1), maxResults: z.number().int().min(1).max(10).nullable() }),
+    execute: async args => {
       try {
-        console.log('[YouTube Tool] Searching for:', args.query);
         
         // Search for videos
         const videos = await client.searchVideos(args.query, args.maxResults || 3);
@@ -48,8 +34,7 @@ export function youtubeTool(): Tool {
               publishedAt: video.publishedAt,
               transcript: captionsData.fullTranscript.substring(0, 2000) + '...' // Limit transcript length
             });
-          } catch (error) {
-            console.warn(`Failed to get captions for video ${video.id}:`, error);
+          } catch {
           }
         }
         
@@ -57,13 +42,12 @@ export function youtubeTool(): Tool {
           success: true,
           videos: results
         };
-      } catch (error) {
-        console.error('[YouTube Tool] Error:', error);
+      } catch {
         return {
           success: false,
-          error: error.message
+          error: 'Video search unavailable.'
         };
       }
     }
-  };
+  });
 }

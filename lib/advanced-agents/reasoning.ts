@@ -1,7 +1,6 @@
 import { Agent, run } from '@openai/agents';
-import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
-import { ProductionPlan, VideoScaffoldSchema } from './types';
+import { VideoScaffoldSchema } from './types';
 import { ResearchResult } from './research';
 
 type ReasoningInput = {

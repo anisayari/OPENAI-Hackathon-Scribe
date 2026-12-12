@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 interface FileUploadProps {
   onFilesProcessed: (content: string[]) => void;
@@ -20,12 +20,11 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
   const [isProcessing, setIsProcessing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const acceptedTypes = [
-    'application/pdf',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/msword',
-    'text/plain'
-  ];
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -53,18 +52,13 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
   };
 
   const handleFiles = async (files: File[]) => {
-    const validFiles = files.filter(file => 
-      acceptedTypes.includes(file.type) || 
-      file.name.endsWith('.pdf') || 
-      file.name.endsWith('.docx') || 
-      file.name.endsWith('.doc') ||
-      file.name.endsWith('.txt')
-    );
-
-    if (validFiles.length === 0) {
-      alert('Please upload PDF, DOCX, DOC, or TXT files only.');
+    if (isProcessing || !files.length) return;
+    const validFiles = files.filter(file => /\.(pdf|docx|txt)$/i.test(file.name) && file.size <= 5 * 1024 * 1024);
+    if (validFiles.length !== files.length || files.length + uploadedFiles.length > 8) {
+      alert('Select up to eight PDF, DOCX or TXT documents of 5 MiB each.');
       return;
     }
+    if (fileInputRef.current) fileInputRef.current.value = '';
 
     setIsProcessing(true);
     const newFiles: UploadedFile[] = validFiles.map(file => ({
@@ -77,9 +71,10 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
     setUploadedFiles(prev => [...prev, ...newFiles]);
 
     // Process each file
-    const processedContents: string[] = [];
+    const processedContents = uploadedFiles.map(file => file.content);
     
     for (let i = 0; i < validFiles.length; i++) {
+      if (!alive.current) return;
       const file = validFiles[i];
       try {
         const content = await processFile(file);
@@ -92,7 +87,6 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
         
         processedContents.push(content);
       } catch (error) {
-        console.error(`Error processing ${file.name}:`, error);
         setUploadedFiles(prev => prev.map((f, idx) => 
           idx === prev.length - validFiles.length + i 
             ? { ...f, status: 'error' }
@@ -100,7 +94,7 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
         ));
         
         // Show user-friendly error message
-        const errorMessage = error.message || 'Unknown error occurred';
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         if (errorMessage.includes('PDF')) {
           alert(`PDF parsing failed for ${file.name}. Please try converting to DOCX or TXT format for better results.`);
         } else {
@@ -109,6 +103,7 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
       }
     }
 
+    if (!alive.current) return;
     setIsProcessing(false);
     onFilesProcessed(processedContents.filter(content => content.length > 0));
   };
@@ -131,7 +126,10 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
   };
 
   const removeFile = (index: number) => {
-    setUploadedFiles(prev => prev.filter((_, i) => i !== index));
+    if (isProcessing) return;
+    const remaining = uploadedFiles.filter((_, i) => i !== index);
+    setUploadedFiles(remaining);
+    onFilesProcessed(remaining.map(file => file.content).filter(Boolean));
   };
 
   const formatFileSize = (bytes: number) => {
@@ -160,7 +158,7 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.docx,.doc,.txt"
+          disabled={isProcessing} accept=".pdf,.docx,.txt"
           onChange={handleFileSelect}
           className="hidden"
         />
@@ -175,7 +173,7 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
               Drop your files here or click to browse
             </p>
             <p className="text-sm text-gray-500">
-              Supports PDF, DOCX, DOC, and TXT files
+              Supports PDF, DOCX and TXT files up to 5 MiB
             </p>
             <p className="text-xs text-gray-400 mt-1">
               For best results, use DOCX or TXT format
@@ -221,7 +219,7 @@ export default function FileUpload({ onFilesProcessed, className = '' }: FileUpl
               </div>
               
               <button
-                onClick={() => removeFile(index)}
+                disabled={isProcessing} onClick={() => removeFile(index)}
                 className="text-gray-400 hover:text-gray-600"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

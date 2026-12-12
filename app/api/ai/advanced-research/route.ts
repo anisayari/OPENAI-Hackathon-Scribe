@@ -1,21 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { performReasoningAndScaffolding } from '@/lib/advanced-agents/reasoning';
-import {
-  AgentStreamEvent,
-  ProductionPlan,
-  VideoScaffoldSchema,
-} from '@/lib/advanced-agents/types';
+import type { AgentStreamEvent } from '@/lib/advanced-agents/types';
 import { performResearch, prepareVectorStoreForFiles } from '@/lib/advanced-agents/research';
-
-// The Edge runtime is causing issues with the @openai/agents library.
-// We are removing it to use the more stable default Node.js runtime.
-// export const runtime = 'edge';
-// This is required to enable streaming file uploads in Next.js Edge runtime.
-// export const config = {
-//   api: {
-//     bodyParser: false,
-//   },
-// };
 
 async function* runAgentProcess(requestBody: FormData): AsyncGenerator<string, void, unknown> {
   const topic = requestBody.get('topic') as string;
@@ -23,7 +9,6 @@ async function* runAgentProcess(requestBody: FormData): AsyncGenerator<string, v
   const exampleScriptText = requestBody.get('exampleScriptsText') as string | undefined;
   const files = requestBody.getAll('files') as File[];
   
-  console.log('Research process started with:', { topic, angle, exampleScriptText, fileCount: files.length });
 
   try {
     yield `data: ${JSON.stringify({ type: 'status', message: 'Starting research phase...' })}\n\n`;
@@ -49,27 +34,12 @@ async function* runAgentProcess(requestBody: FormData): AsyncGenerator<string, v
         yield `data: ${JSON.stringify({ type: 'status', message: `### Citations\n${citationText}` })}\n\n`;
     }
 
-    // Consolidate summaries for the reasoning agent
-    const consolidatedSummary = `
-      Web Research Summary:
-      ${researchResult.webSummary || 'Not available.'}
-
-      File Research Summary:
-      ${researchResult.fileSummary || 'Not available.'}
-    `;
-
-    // Ensure webSearchResults is not null before passing to the reasoning agent
-    const webSearchResults = { summary: consolidatedSummary, citations: researchResult.citations };
-
     yield `data: ${JSON.stringify({ type: 'status', message: 'All research agents completed. Starting reasoning phase...' })}\n\n`;
     
     // --- Reasoning Phase ---
-    const reasoningResult = await performReasoningAndScaffolding({
-      topic,
-      angle,
-      webSearchResults: researchResult,
-      exampleScriptText,
-    });
+    const reasoningResult = await performReasoningAndScaffolding(
+      topic, angle, researchResult, exampleScriptText
+    );
 
     try {
       // The SDK now validates the output against the Zod schema internally.
@@ -83,25 +53,21 @@ async function* runAgentProcess(requestBody: FormData): AsyncGenerator<string, v
         type: 'final_output',
         output: validatedPlan,
       };
-      console.log('Reasoning complete, sending final output.');
       yield `data: ${JSON.stringify(finalOutput)}\n\n`;
-    } catch(e) {
-      console.error("Failed to parse or validate final output:", e);
-      const errorEvent: AgentStreamEvent = { type: 'error', error: (e as any).message || "The reasoning agent failed to produce valid JSON matching the schema." };
+    } catch {
+      const errorEvent: AgentStreamEvent = { type: 'error', error: "The reasoning agent failed to produce valid JSON matching the schema." };
       yield `data: ${JSON.stringify(errorEvent)}\n\n`;
     }
      
     yield `data: ${JSON.stringify({ type: 'status', message: 'Process complete.' })}\n\n`;
 
-  } catch (error) {
-    console.error("Error in research pipeline:", error);
-    const errorEvent: AgentStreamEvent = { type: 'error', error: (error as Error).message };
+  } catch {
+    const errorEvent: AgentStreamEvent = { type: 'error', error: 'The research service is unavailable.' };
     yield `data: ${JSON.stringify(errorEvent)}\n\n`;
   }
 }
 
 export async function POST(req: NextRequest) {
-  console.log('Received POST request to /api/ai/advanced-research');
   const requestBody = await req.formData();
   
   const iterator = runAgentProcess(requestBody);

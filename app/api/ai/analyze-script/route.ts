@@ -1,20 +1,17 @@
 import { NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '@/lib/advanced-agents/openai-client';
 import { apiLogger } from '@/lib/logger';
 import { getMockAnalysis } from '@/lib/mock-data';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 export async function POST(request: Request) {
-  let requestData: any;
+  let requestData: {script?: string;context?: string;duration?: number;testMode?: boolean} = {};
   
   try {
     requestData = await request.json();
     const { script, context, duration, testMode } = requestData;
 
-    if (!script) {
+    if (typeof script !== 'string' || !script.trim()) {
       const errorResponse = { error: 'Script is required' };
       apiLogger.log('analyze-script', requestData, errorResponse, 'Missing script');
       return NextResponse.json(errorResponse, { status: 400 });
@@ -22,7 +19,6 @@ export async function POST(request: Request) {
 
     // Use mock data in test mode
     if (testMode) {
-      console.log('Test mode enabled - using mock data');
       let scriptType = 'default';
       
       // Detect script type based on content
@@ -94,7 +90,7 @@ ${duration ? `Durée cible de la vidéo: ${duration} secondes` : ''}
 
 Génère un JSON structuré avec les détails de l'idée, les choses à explorer et les mots-clés.`;
 
-    const response = await openai.chat.completions.create({
+    const response = await provider().chat.completions.create({
       model: 'gpt-4-turbo-preview',
       messages: [
         {
@@ -118,10 +114,9 @@ Génère un JSON structuré avec les détails de l'idée, les choses à explorer
     
     return NextResponse.json(analysis);
   } catch (error) {
-    console.error('Error analyzing script:', error);
     const errorResponse = { 
       error: 'Failed to analyze script',
-      details: error instanceof Error ? error.message : 'Unknown error'
+
     };
     
     // Log error response

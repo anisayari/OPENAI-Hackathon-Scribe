@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 // Replace with your actual Cloud Function URLs
-const CLOUD_FUNCTION_BASE_URL = process.env.CLOUD_FUNCTION_BASE_URL || 'https://YOUR-REGION-YOUR-PROJECT.cloudfunctions.net';
+const CLOUD_FUNCTION_BASE_URL = process.env.CLOUD_FUNCTION_BASE_URL;
 
 export async function POST(request: NextRequest) {
+  if (!CLOUD_FUNCTION_BASE_URL?.startsWith('https://')) {
+    return NextResponse.json({ error: 'Image generation is not configured.' }, { status: 503 });
+  }
   try {
     const body = await request.json();
     const { prompt, style, save_to_firestore } = body;
@@ -36,7 +39,7 @@ export async function POST(request: NextRequest) {
     if (!contentType || !contentType.includes('application/json')) {
       // If not JSON, try to get the text content for debugging
       const text = await response.text();
-      console.error('Non-JSON response from Cloud Function:', text.substring(0, 500));
+
       
       // Check if it's an HTML error page
       if (text.includes('<!DOCTYPE') || text.includes('<html')) {
@@ -59,7 +62,7 @@ export async function POST(request: NextRequest) {
 
     if (!response.ok) {
       return NextResponse.json(
-        { error: result.error || 'Failed to generate image' },
+        { error: 'Failed to generate image' },
         { status: response.status }
       );
     }
@@ -74,11 +77,10 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function OPTIONS(request: NextRequest) {
+export async function OPTIONS() {
   return new NextResponse(null, {
     status: 200,
     headers: {
-      'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     },

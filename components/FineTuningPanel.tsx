@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { db } from '@/lib/firebase';
-import { collection, query, orderBy, limit, getDocs } from 'firebase/firestore';
+import { FirestoreSync } from '@/lib/firestore-sync';
+import { openDocument, sectionsFromEditor } from '@/lib/script-document';
 import FileUpload from './FileUpload';
 
 interface FineTuningPanelProps {
@@ -14,8 +14,6 @@ interface FineTuningPanelProps {
 interface Script {
   id: string;
   title: string;
-  content: string;
-  createdAt: any;
 }
 
 interface FineTuningJob {
@@ -34,40 +32,20 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
   const [activeModel, setActiveModel] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'scripts' | 'files'>('scripts');
 
-  // Load recent scripts
   useEffect(() => {
-    if (isOpen) {
-      loadRecentScripts();
-      loadFineTuningJobs();
+    if (!isOpen) {
+      setSelectedScripts([]);
+      setUploadedContent([]);
+      return;
     }
-  }, [isOpen]);
-
-  const loadRecentScripts = async () => {
-    console.log('Loading recent scripts from Firebase...');
-    try {
-      const scriptsRef = collection(db, 'scripts');
-      const q = query(scriptsRef, orderBy('createdAt', 'desc'), limit(20));
-      const querySnapshot = await getDocs(q);
-      
-      console.log('Query snapshot size:', querySnapshot.size);
-      
-      const loadedScripts: Script[] = [];
-      querySnapshot.forEach((doc) => {
-        console.log('Script doc:', doc.id, doc.data());
-        if (doc.id !== currentScriptId) {
-          loadedScripts.push({
-            id: doc.id,
-            ...doc.data()
-          } as Script);
-        }
-      });
-      
-      console.log('Loaded scripts:', loadedScripts);
-      setScripts(loadedScripts);
-    } catch (error) {
-      console.error('Error loading scripts:', error);
-    }
-  };
+    let ignore = false;
+    FirestoreSync.listScripts(20).then(results => {
+      if (!ignore) setScripts(results.filter(item => item.id !== currentScriptId).map(item =>
+        ({ id: String(item.id), title: String(item.title) })));
+    }).catch(() => { if (!ignore) setScripts([]); });
+    void loadFineTuningJobs();
+    return () => { ignore = true; };
+  }, [isOpen, currentScriptId]);
 
   const loadFineTuningJobs = async () => {
     try {
@@ -80,8 +58,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
       if (succeededJob) {
         setActiveModel(succeededJob.model);
       }
-    } catch (error) {
-      console.error('Error loading fine-tuning jobs:', error);
+    } catch {
     }
   };
 
@@ -93,119 +70,36 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
     );
   };
 
-  const prepareTrainingData = () => {
-    console.log('=== Preparing Training Data ===');
-    let allContent: string[] = [];
-
-    // Add content from selected scripts
-    const scriptContent = selectedScripts.map(scriptId => {
-      const script = scripts.find(s => s.id === scriptId);
-      return script ? script.content.replace(/<[^>]*>/g, '') : '';
-    }).filter(content => content.length > 0);
-    console.log('Script content pieces:', scriptContent.length);
-
-    // Add uploaded file content
-    allContent = [...scriptContent, ...uploadedContent];
-    console.log('Total content pieces:', allContent.length);
-    console.log('Sample content:', allContent[0]?.substring(0, 200));
-
-    // Create training examples from all content
-    const trainingExamples = allContent.map((content, contentIndex) => {
-      const paragraphs = content
-        .split(/\n\s*\n/)
-        .filter(p => p.trim() && p.length > 50);
-      console.log(`Content ${contentIndex}: ${paragraphs.length} paragraphs found`);
-
-      // Create examples from consecutive paragraphs
-      const examples = paragraphs.slice(0, -1).map((paragraph, index) => ({
-        messages: [
-          {
-            role: "system",
-            content: "You are a professional writer. Continue writing in the same style and tone as the examples provided."
-          },
-          {
-            role: "user",
-            content: paragraph.trim()
-          },
-          {
-            role: "assistant",
-            content: paragraphs[index + 1].trim()
-          }
-        ]
-      }));
-      return examples;
-    }).filter(Boolean).flat();
-
-    console.log('Total training examples created:', trainingExamples.length);
-    console.log('First example:', JSON.stringify(trainingExamples[0], null, 2));
-
-    return trainingExamples;
-  };
-
-  const handleFilesProcessed = (content: string[]) => {
-    setUploadedContent(prev => [...prev, ...content]);
-  };
-
   const startFineTuning = async () => {
-    console.log('=== Starting Fine-Tuning Process ===');
-    console.log('Selected scripts:', selectedScripts.length);
-    console.log('Uploaded content:', uploadedContent.length);
-    
-    const totalContent = selectedScripts.length + uploadedContent.length;
-    if (totalContent < 1) {
-      alert('Please select at least 1 script or upload a file for fine-tuning');
-      return;
-    }
-
+    if (isLoading) return;
     setIsLoading(true);
     try {
-      const trainingData = prepareTrainingData();
-      console.log('Training data prepared:', {
-        count: trainingData.length,
-        sample: trainingData[0],
-        allData: trainingData
+      const documents = [...uploadedContent];
+      for (const id of selectedScripts) {
+        const script = await FirestoreSync.loadScript(id);
+        if (!script) throw new Error('A selected script could not be read. Review the selection.');
+        documents.push(sectionsFromEditor(openDocument(script).content).map(section => section.content).join('\n\n'));
+      }
+      const examples = documents.flatMap(document => {
+        const parts = document.split(/\n(?:[ \t]*\n)+/).map(line => line.trim()).filter(line => line.length > 50);
+        return parts.slice(1).map((answer, i) => ({ messages: [
+          { role: 'system', content: 'You are a professional writer. Continue writing in the same style and tone as the examples provided.' },
+          { role: 'user', content: parts[i] },
+          { role: 'assistant', content: answer },
+        ] }));
       });
-      
-      const requestBody = {
-        training_data: trainingData,
-        model: 'gpt-4o-mini-2024-07-18', // Best model for fine-tuning
-      };
-      
-      console.log('Sending request to /api/fine-tuning/create with body:', requestBody);
-      
+      if (examples.length < 10) throw new Error('Provide at least ten unique pairs of paragraphs longer than fifty characters.');
+      if (!confirm('Upload ' + examples.length + ' examples to OpenAI and start a billable training run?')) return;
       const response = await fetch('/api/fine-tuning/create', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ training_data: examples }),
       });
-
-      console.log('Response status:', response.status);
-      const responseText = await response.text();
-      console.log('Response text:', responseText);
-
-      let result;
-      try {
-        result = JSON.parse(responseText);
-      } catch (e) {
-        console.error('Failed to parse response as JSON:', e);
-        throw new Error(`Server returned invalid JSON: ${responseText}`);
-      }
-
-      if (!response.ok) {
-        console.error('API returned error:', result);
-        throw new Error(result.error || 'Failed to create fine-tuning job');
-      }
-
-      console.log('Fine-tuning job created:', result);
-      alert(`Fine-tuning job created successfully! Job ID: ${result.id}`);
-      
-      // Reload jobs
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      alert('Training run created. ID ' + result.id);
       await loadFineTuningJobs();
-    } catch (error: any) {
-      console.error('Error creating fine-tuning job:', error);
-      alert(`Failed to create fine-tuning job: ${error.message}`);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Training unavailable.');
     } finally {
       setIsLoading(false);
     }
@@ -225,8 +119,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
         setActiveModel(model);
         alert('Fine-tuned model activated!');
       }
-    } catch (error) {
-      console.error('Error setting model:', error);
+    } catch {
     }
   };
 
@@ -239,7 +132,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
           <div className="flex justify-between items-center">
             <h2 className="text-xl font-semibold text-gray-900">Fine-tune Your Writing Style</h2>
             <button
-              onClick={onClose}
+              onClick={onClose} disabled={isLoading}
               className="text-gray-400 hover:text-gray-600"
             >
               <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -249,11 +142,11 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div inert={isLoading} className="flex-1 overflow-y-auto p-6">
           <div className="mb-6">
             <h3 className="text-sm font-medium text-gray-700 mb-2">How it works</h3>
             <p className="text-sm text-gray-600">
-              Select at least 3 of your previous scripts to train the AI on your writing style. 
+              Select documents with at least ten distinct pairs of paragraphs longer than fifty characters.
               The AI will learn your patterns, tone, and formatting preferences to help you write future scripts.
             </p>
           </div>
@@ -322,8 +215,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
           </div>
 
           {/* Tab Content */}
-          {activeTab === 'scripts' ? (
-            <div>
+          <div hidden={activeTab !== 'scripts'}>
               <h3 className="text-sm font-medium text-gray-700 mb-3">Select Scripts for Training</h3>
               {scripts.length === 0 ? (
                 <p className="text-sm text-gray-500 text-center py-8">
@@ -346,23 +238,19 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
                         <p className="text-sm font-medium text-gray-900 truncate">
                           {script.title}
                         </p>
-                        <p className="text-xs text-gray-500">
-                          {script.content.replace(/<[^>]*>/g, '').substring(0, 100)}...
-                        </p>
                       </div>
                     </label>
                   ))}
                 </div>
               )}
             </div>
-          ) : (
-            <div>
+          <div hidden={activeTab !== 'files'}>
               <h3 className="text-sm font-medium text-gray-700 mb-3">Upload Writing Samples</h3>
               <p className="text-sm text-gray-600 mb-4">
-                Upload PDF, DOCX, DOC, or TXT files containing your writing samples. 
+                Upload PDF, DOCX or TXT files containing your writing samples.
                 The AI will learn from these examples to mimic your writing style.
               </p>
-              <FileUpload onFilesProcessed={handleFilesProcessed} />
+              <FileUpload onFilesProcessed={setUploadedContent} />
               
               {uploadedContent.length > 0 && (
                 <div className="mt-4">
@@ -383,8 +271,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
                   </div>
                 </div>
               )}
-            </div>
-          )}
+          </div>
         </div>
 
         <div className="p-6 border-t border-gray-200 bg-gray-50">
@@ -394,7 +281,7 @@ export default function FineTuningPanel({ isOpen, onClose, currentScriptId }: Fi
             </p>
             <div className="space-x-3">
               <button
-                onClick={onClose}
+                onClick={onClose} disabled={isLoading}
                 className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
               >
                 Cancel

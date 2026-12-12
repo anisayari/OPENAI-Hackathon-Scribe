@@ -72,3 +72,8 @@ dmypy.json
 
 # Allow Python files in functions-python directory
 !functions-python/**/*.py
+# Local secrets at any depth
+.env
+.env.*
+!.env.example
+.test-output/

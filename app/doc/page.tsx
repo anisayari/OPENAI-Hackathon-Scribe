@@ -1,274 +1,197 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { useFirestoreSync } from '@/lib/firestore-sync';
+import Link from 'next/link';
+import { Suspense, useState, useEffect, useRef } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { FirestoreSync, type Changes, type SyncState } from '@/lib/firestore-sync';
+import { cleanDocument, openDocument, sectionsFromEditor } from '@/lib/script-document';
+import { isProject, projectUrl, validId, type Project } from '@/lib/project-stream';
 import DocumentEditor from '@/components/DocumentEditor';
-import EnhancedDocumentEditor from '@/components/EnhancedDocumentEditor';
 import FormattedScriptDisplay from '@/components/FormattedScriptDisplay';
 import Header from '@/components/Header';
-import AgentThinkingPanel from '@/components/AgentThinkingPanel';
-import SimpleFineTuning from '@/components/SimpleFineTuning';
 import Timeline from '@/components/Timeline';
 import ScriptImageGenerator from '@/components/ScriptImageGenerator';
 
+type Manuscript = ReturnType<typeof openDocument>;
+type Stage = SyncState | 'local' | 'stale' | 'unavailable';
+const labels: Record<Stage, string> = {
+  pending: 'Changes pending',
+  saving: 'Saving…',
+  saved: 'Saved',
+  failed: 'Save failed. Keep this tab open and retry.',
+  local: 'Draft in this tab only',
+  stale: 'Recovered edits. The server copy has changed. Check both versions before saving.',
+  unavailable: 'Browser storage unavailable. Download a copy before leaving.',
+};
+
 export default function DocPage() {
-  const searchParams = useSearchParams();
-  const { saveScript, updateScript, loadScript, autoSave } = useFirestoreSync();
-  const [scriptId, setScriptId] = useState<string>('');
-  const [scriptContent, setScriptContent] = useState<string>('');
+  return <Suspense fallback={<p role="status">Opening script…</p>}><DocumentRoute /></Suspense>;
+}
+
+function DocumentRoute() {
+  const params = useSearchParams();
+  return <Workspace key={params.toString()} id={params.get('id')} draft={params.get('draft')} legacy={params.get('data')} />;
+}
+
+function Workspace({ id, draft, legacy }: { id: string | null; draft: string | null; legacy: string | null }) {
+  const router = useRouter();
+  const [record, setRecord] = useState<Manuscript | null>(null);
+  const [problem, setProblem] = useState('');
+  const [status, setStatus] = useState<Stage>('saved');
   const [isListening, setIsListening] = useState(false);
-  const [documentTitle, setDocumentTitle] = useState('What do you want to create today?');
-  const [isThinkingPanelOpen, setIsThinkingPanelOpen] = useState(false);
   const [showStoryline, setShowStoryline] = useState(true);
-  const [storylineData, setStorylineData] = useState<any>(null);
-  const [viewMode, setViewMode] = useState<'doc' | 'timeline' | 'images'>('doc');
-  const [targetDuration, setTargetDuration] = useState<number>(1500);
-  const [fullScriptData, setFullScriptData] = useState<any>(null);
-  const [parsedSections, setParsedSections] = useState<any[]>([]);
+  const [viewMode, setViewMode] = useState<'doc' | 'timeline' | 'images' | 'preview'>('doc');
+  const latest = useRef<Manuscript | null>(null);
+  const original = useRef<Project>({});
+  const active = useRef(false);
+  const creating = useRef(false);
+  const key = id ? 'scribe:pending:' + id : 'scribe:draft:' + draft;
 
   useEffect(() => {
-    const initializeScript = async () => {
-      // Check if we have an ID or data from the exploration
-      const scriptIdFromUrl = searchParams.get('id');
-      const data = searchParams.get('data');
-      let newScriptId = '';
-      
-      if (scriptIdFromUrl) {
-        // Load script directly from Firestore using the ID
-        try {
-          const loadedScript = await loadScript(scriptIdFromUrl);
-          if (loadedScript) {
-            console.log('Loaded script from Firestore:', loadedScript);
-            
-            // Process the loaded script data
-            const script = loadedScript.script || loadedScript.Script;
-            const title = loadedScript.title || loadedScript.Title || 'Generated Script';
-            const storyline = loadedScript.storyline || loadedScript.Storyline || loadedScript['Storyline Structure'];
-            
-            // Set the content based on script format
-            let finalContent = '';
-            if (typeof script === 'string') {
-              finalContent = script;
-            } else if (typeof script === 'object' && !Array.isArray(script)) {
-              // Handle object format with scene keys
-              const scenes = Object.entries(script).sort((a, b) => {
-                const numA = parseInt(a[0].match(/\d+/)?.[0] || '0');
-                const numB = parseInt(b[0].match(/\d+/)?.[0] || '0');
-                return numA - numB;
-              });
-              
-              finalContent = scenes.map(([sceneKey, sceneContent]: [string, any]) => {
-                const sceneTitle = sceneKey.toUpperCase();
-                return `<p><strong>${sceneTitle}</strong></p><p>${sceneContent}</p>`;
-              }).join('<br>');
-            }
-            
-            setScriptContent(finalContent);
-            setDocumentTitle(title);
-            setStorylineData(storyline);
-            setTargetDuration(loadedScript.targetDuration || 1500);
-            setFullScriptData(loadedScript);
-            setScriptId(scriptIdFromUrl);
-            
-            console.log('📄 Document loaded successfully:', {
-              title,
-              scriptFormat: typeof script,
-              hasStoryline: !!storyline,
-              duration: loadedScript.targetDuration
-            });
-          }
-        } catch (error) {
-          console.error('Error loading script from Firestore:', error);
-        }
-      } else if (data) {
-        try {
-          const parsedData = JSON.parse(decodeURIComponent(data));
-          console.log('Parsed data from URL:', parsedData);
-          let finalContent = '';
-          
-          // Handle different key formats (capitalized or lowercase)
-          const script = parsedData.script || parsedData.Script;
-          const title = parsedData.title || parsedData.Title;
-          const storyline = parsedData.storyline || parsedData.Storyline || parsedData['Storyline Structure'];
-          
-          // Handle script data - it might be an array of objects, a string, or an object with scene keys
-          if (Array.isArray(script)) {
-            // Convert array of timestamp objects to HTML format with bold titles
-            finalContent = script.map((item: any, index: number) => {
-              if (typeof item === 'object' && item.timestamp && item.content) {
-                // Extract title from content (first sentence or until comma)
-                const titleMatch = item.content.match(/^([^.,:]+)/);
-                const title = titleMatch ? titleMatch[1].trim().toUpperCase() : `SECTION ${index + 1}`;
-                
-                // Format as HTML with bold uppercase title
-                return `<p><strong>${item.timestamp} - ${title}</strong></p><p>${item.content}</p>`;
-              }
-              return `<p>${item.toString()}</p>`;
-            }).join('<br>');
-            // Store the parsed sections for enhanced editor
-            setParsedSections(script);
-          } else if (typeof script === 'object' && !Array.isArray(script)) {
-            // Handle object format with scene keys
-            const scenes = Object.entries(script).sort((a, b) => {
-              const numA = parseInt(a[0].match(/\d+/)?.[0] || '0');
-              const numB = parseInt(b[0].match(/\d+/)?.[0] || '0');
-              return numA - numB;
-            });
-            
-            finalContent = scenes.map(([sceneKey, sceneContent]: [string, any]) => {
-              const sceneTitle = sceneKey.toUpperCase();
-              return `<p><strong>${sceneTitle}</strong></p><p>${sceneContent}</p>`;
-            }).join('<br>');
-            
-            // Convert to sections array
-            setParsedSections(scenes.map(([sceneKey, sceneContent]) => ({
-              timestamp: sceneKey,
-              content: sceneContent
-            })));
-          } else {
-            const originalScript = script || '';
-            
-            // Parse sections from string format if needed
-            if (script) {
-              const sections = script.split('\n\n');
-              finalContent = sections.map((section: string, index: number) => {
-                const match = section.match(/^(\d{2}:\d{2}):\s*(.+)$/);
-                if (match) {
-                  const titleMatch = match[2].match(/^([^.,:]+)/);
-                  const title = titleMatch ? titleMatch[1].trim().toUpperCase() : `SECTION ${index + 1}`;
-                  return `<p><strong>${match[1]} - ${title}</strong></p><p>${match[2]}</p>`;
-                }
-                return `<p>${section}</p>`;
-              }).join('<br>');
-              
-              setParsedSections(sections.map((section: string) => {
-                const match = section.match(/^(\d{2}:\d{2}):\s*(.+)$/);
-                if (match) {
-                  return { timestamp: match[1], content: match[2] };
-                }
-                return null;
-              }).filter(Boolean));
-            } else {
-              finalContent = originalScript;
-            }
-          }
-          setScriptContent(finalContent);
-          
-          setDocumentTitle(title || 'Generated Script');
-          
-          // Handle different storyline formats
-          let processedStoryline = null;
-          if (storyline) {
-            if (Array.isArray(storyline)) {
-              processedStoryline = { sections: storyline };
-            } else if (typeof storyline === 'object' && storyline.sections) {
-              processedStoryline = storyline;
-            } else if (typeof storyline === 'object') {
-              // Convert object with scene keys to sections array
-              const sections = Object.entries(storyline).map(([key, value]) => ({
-                name: key,
-                content: value
-              }));
-              processedStoryline = { sections };
-            }
-          }
-          
-          setStorylineData(processedStoryline);
-          setTargetDuration(parsedData.targetDuration || 1500);
-          setFullScriptData(parsedData); // Store full data for image generation
-          
-          // Save to Firestore using sync utility
-          try {
-            const savedId = await saveScript({
-              content: finalContent,
-              title: parsedData.title || 'Generated Script',
-              script: parsedData.script,
-              storyline: parsedData.storyline,
-              targetDuration: parsedData.targetDuration || 1500,
-              fullData: parsedData
-            });
-            
-            if (savedId) {
-              newScriptId = savedId;
-              setScriptId(newScriptId);
-            }
-          } catch (error) {
-            console.error('Error saving script to Firestore:', error);
-            newScriptId = `script-${Date.now()}`;
-            setScriptId(newScriptId);
-          }
-        } catch (e) {
-          console.error('Error parsing data:', e);
-          newScriptId = `script-${Date.now()}`;
-          setScriptId(newScriptId);
-        }
-      } else {
-        // Check if we have a script ID in URL params to load existing script
-        const existingScriptId = searchParams.get('id');
-        if (existingScriptId) {
-          try {
-            const scriptData = await loadScript(existingScriptId);
-            if (scriptData) {
-              setScriptContent(scriptData.content || '');
-              setDocumentTitle(scriptData.title || 'What do you want to create today?');
-              setStorylineData(scriptData.storyline || null);
-              setTargetDuration(scriptData.targetDuration || 1500);
-              setFullScriptData(scriptData.fullData || null);
-              setParsedSections(scriptData.script || []);
-              setScriptId(existingScriptId);
-            }
-          } catch (error) {
-            console.error('Error loading script:', error);
-          }
-        } else {
-          // Generate a new script ID
-          newScriptId = `script-${Date.now()}`;
-          setScriptId(newScriptId);
-        }
+    const controller = new AbortController();
+    active.current = true;
+    async function initialize() {
+      if ((id !== null && !validId(id)) || (draft !== null && !validId(draft))) throw new Error();
+      if (!id && !draft) {
+        // URLSearchParams has already decoded legacy links once.
+        const data = legacy ? JSON.parse(legacy) : { title: 'Untitled Script', content: '' };
+        if (!isProject(data)) throw new Error();
+        if (!controller.signal.aborted) router.replace(projectUrl(data));
+        return;
       }
+      const saved = id ? await FirestoreSync.loadScript(id, controller.signal) : null;
+      if (controller.signal.aborted) return;
+      if (id && !saved) throw new Error();
+      let recovery: unknown;
+      try {
+        recovery = JSON.parse(sessionStorage.getItem(key) || 'null');
+      } catch {
+        if (!saved) throw new Error();
+      }
+      const recovered = isProject(recovery) ? recovery : null;
+      if (!saved && !recovered) throw new Error();
+      original.current = saved ?? recovered ?? {};
+      const source = { ...saved, ...recovered };
+      const content = openDocument(source);
+      if (typeof source.content === 'string') content.sections = sectionsFromEditor(content.content);
+      latest.current = content;
+      setRecord(content);
+      if (!id) setStatus('local');
+      else if (recovered) setStatus(saved?.updatedAt === recovered.updatedAt ? 'failed' : 'stale');
+    }
+    initialize().catch(() => {
+      if (!controller.signal.aborted) setProblem('This script could not be opened. Check your connection or open the draft in its original tab.');
+    });
+    function flush() { if (id) void FirestoreSync.flush(id); }
+    function onVisibility() { if (document.visibilityState === 'hidden') flush(); }
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active.current = false;
+      controller.abort();
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
     };
+  }, [id, draft, legacy, key, router]);
 
-    initializeScript();
-  }, []);
-
-  const updateScriptContent = async (newContent: string) => {
-    setScriptContent(newContent);
-    
-    if (scriptId) {
-      // Use auto-save with 2 second delay to avoid too many requests
-      autoSave(scriptId, { content: newContent }, 2000);
+  function update(patch: Changes) {
+    if (!latest.current || creating.current) return;
+    const updated = { ...latest.current, ...patch };
+    if (patch.content !== undefined) updated.sections = sectionsFromEditor(patch.content);
+    latest.current = updated;
+    setRecord(updated);
+    const snapshot = { title: updated.title, content: updated.content };
+    let backup = true;
+    try {
+      const storage = id ? { updatedAt: original.current.updatedAt } : original.current;
+      sessionStorage.setItem(key, JSON.stringify({ ...storage, ...snapshot }));
+    } catch {
+      backup = false;
+      setStatus('unavailable');
     }
-  };
+    if (!id || status === 'stale') return;
+    FirestoreSync.autoSave(id, snapshot, 1200, state => {
+      if (state === 'saved') {
+        try {
+          const stored = JSON.parse(sessionStorage.getItem(key) || 'null');
+          if (stored?.content === snapshot.content && stored?.title === snapshot.title) sessionStorage.removeItem(key);
+        } catch { /* The remote write already succeeded. */ }
+      }
+      if (active.current) setStatus(!backup && state === 'failed' ? 'unavailable' : state);
+    });
+  }
 
-  const updateTitle = async (newTitle: string) => {
-    setDocumentTitle(newTitle);
-    
-    if (scriptId) {
-      // Save title immediately since it's less frequent
-      await updateScript(scriptId, { title: newTitle });
+  async function saveNow() {
+    const current = latest.current;
+    if (!current || creating.current) return;
+    if (id) {
+      if (status === 'stale' && !confirm('Overwrite the server copy with your recovered edits?')) return;
+      setStatus('saving');
+      const ok = await FirestoreSync.updateScript(id, { title: current.title, content: current.content });
+      if (!ok) return setStatus('failed');
+      if (latest.current === current) {
+        try { sessionStorage.removeItem(key); } catch { /* Saved remotely. */ }
+        setStatus('saved');
+      }
+      return;
     }
-  };
+    creating.current = true;
+    setStatus('saving');
+    const savedId = await FirestoreSync.saveScript({
+      title: current.title, content: current.content, script: current.sections,
+      storyline: current.storyline, targetDuration: current.targetDuration,
+    });
+    if (!savedId) {
+      creating.current = false;
+      setStatus('failed');
+      return;
+    }
+    try { sessionStorage.removeItem(key); } catch { /* Saved remotely. */ }
+    if (active.current) router.replace('/doc?id=' + savedId);
+  }
 
-  // Automatically open thinking panel when listening starts
-  useEffect(() => {
-    if (isListening) {
-      setIsThinkingPanelOpen(true);
-    }
-  }, [isListening]);
+  if (problem) return <main className="p-8"><p role="alert">{problem}</p><Link href="/">Back to scripts</Link></main>;
+  if (!record) return <p role="status" className="p-8">Opening script…</p>;
+  const { content: scriptContent, title: documentTitle, storyline: storylineData, targetDuration } = record;
+  const parsedSections = record.sections;
+  const updateScriptContent = (content: string) => update({ content: cleanDocument(content) });
+  const imageData = { ...original.current, scriptId: id || draft, title: documentTitle,
+    script: parsedSections, storyline: storylineData, targetDuration };
+  function appendVoice(text: string) {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = text;
+    updateScriptContent((latest.current?.content || '') + paragraph.outerHTML);
+  }
+  function download() {
+    const json = JSON.stringify({ title: documentTitle, content: scriptContent, storyline: storylineData, targetDuration }, null, 2);
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.download = 'scribe-draft.json';
+    anchor.href = url;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] flex flex-col">
-      <Header 
-        title={documentTitle}
-        onTitleChange={updateTitle}
-        isListening={isListening}
-        setIsListening={setIsListening}
-        scriptId={scriptId}
-        onScriptUpdate={updateScriptContent}
-      />
-      
-      <div className="flex-1 flex relative">
+      <div inert={creating.current}>
+        <Header title={documentTitle} onTitleChange={title => update({ title })}
+          isListening={isListening} setIsListening={setIsListening}
+          scriptId={id || ''} onScriptUpdate={appendVoice} />
+      </div>
+      <div className="flex flex-wrap gap-3 justify-end items-center px-5 py-2 bg-white border-b text-sm">
+        <p role="status">{labels[status]}</p>
+        <button className="underline" onClick={download}>Download copy</button>
+        {status !== 'saved' && <button className="px-3 py-1 bg-gray-900 text-white rounded"
+          onClick={saveNow} disabled={status === 'saving'}>{id ? 'Save now' : 'Save to workspace'}</button>}
+        {status === 'stale' && <button className="underline" onClick={() => {
+          if (!confirm('Discard recovered edits and reopen the saved version?')) return;
+          sessionStorage.removeItem(key);
+          location.reload();
+        }}>Use server version</button>}
+      </div>
+      <div inert={creating.current} className="flex-1 flex relative">
         {/* View Mode Toggle */}
         <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
           <div className="bg-white border border-gray-200 rounded-lg p-1 flex">
@@ -284,6 +207,10 @@ export default function DocPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
               Document
+            </button>
+            <button onClick={() => setViewMode('preview')}
+              className={'px-3 py-1.5 rounded-md text-sm ' + (viewMode === 'preview' ? 'bg-gray-900 text-white' : 'text-gray-600')}>
+              Preview
             </button>
             <button
               onClick={() => setViewMode('timeline')}
@@ -327,23 +254,13 @@ export default function DocPage() {
         </div>
 
         {viewMode === 'doc' ? (
-          <main className={`flex-1 flex justify-center pt-8 pb-16 transition-all duration-300 ${
-            isThinkingPanelOpen ? 'pr-[320px]' : ''
-          } ${showStoryline && (storylineData || parsedSections.length > 0) ? 'pl-[300px]' : ''}`}>
-            {fullScriptData ? (
-              <FormattedScriptDisplay
-                title={documentTitle}
-                script={fullScriptData.script || fullScriptData.Script || parsedSections || scriptContent}
-                storyline={storylineData}
-                duration={targetDuration}
-                onChange={updateScriptContent}
-              />
-            ) : (
-              <DocumentEditor
-                content={scriptContent}
-                onChange={updateScriptContent}
-              />
-            )}
+          <main className={`flex-1 flex justify-center pt-20 pb-16 ${showStoryline && storylineData ? 'lg:pl-[300px]' : ''}`}>
+            <DocumentEditor content={scriptContent} onChange={updateScriptContent} />
+          </main>
+        ) : viewMode === 'preview' ? (
+          <main className="flex-1 pt-24 px-8">
+            <FormattedScriptDisplay title={documentTitle} script={parsedSections}
+              storyline={storylineData} duration={targetDuration} />
           </main>
         ) : viewMode === 'timeline' ? (
           <main className="flex-1 pt-16">
@@ -354,17 +271,12 @@ export default function DocPage() {
           </main>
         ) : (
           <main className="flex-1 pt-16 px-8">
-            <ScriptImageGenerator
-              scriptData={fullScriptData}
-              onImagesGenerated={(updatedScript) => {
-                console.log('Images generated:', updatedScript);
-              }}
-            />
+            <ScriptImageGenerator scriptData={imageData} />
           </main>
         )}
 
         {viewMode === 'doc' && showStoryline && (storylineData || parsedSections.length > 0) && (
-          <div className="fixed left-0 top-16 bottom-0 w-[300px] bg-[#F8F9FA] border-r border-gray-300 overflow-y-auto">
+          <div className="hidden lg:block absolute left-0 top-20 bottom-0 w-[300px] bg-[#F8F9FA] border-r border-gray-300 overflow-y-auto">
             <div className="p-4 border-b border-gray-300 bg-white">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-medium text-gray-900">Outline</h2>
@@ -379,14 +291,14 @@ export default function DocPage() {
               </div>
             </div>
             <div className="p-4 space-y-3">
-              {storylineData?.sections?.map((section: any, index: number) => (
+              {storylineData?.sections?.map((section, index) => (
                 <div key={index} className="cursor-pointer hover:bg-gray-100 rounded p-2 transition-colors">
                   <div className="flex items-start gap-2">
                     <span className="text-sm text-gray-500 mt-0.5">{index + 1}.</span>
                     <div className="flex-1">
                       <h3 className="text-sm font-medium text-gray-900 uppercase">{section.nom}</h3>
                       <p className="text-xs text-gray-600 mt-1">
-                        {section.duree_sec || section.duree_max_sec || section.duree_moyenne_sec}s
+                        {section.duree_sec && section.duree_sec + 's'}
                       </p>
                       {section.objectifs && section.objectifs.length > 0 && (
                         <ul className="mt-1 space-y-0.5">
@@ -406,7 +318,7 @@ export default function DocPage() {
               {/* If no sections but we have parsed sections from script */}
               {(!storylineData?.sections || storylineData?.sections?.length === 0) && parsedSections.length > 0 && (
                 <>
-                  {parsedSections.map((section: any, index: number) => (
+                  {parsedSections.map((section, index) => (
                     <div key={index} className="cursor-pointer hover:bg-gray-100 rounded p-2 transition-colors">
                       <div className="flex items-start gap-2">
                         <span className="text-sm text-gray-500 mt-0.5">{index + 1}.</span>
@@ -427,23 +339,6 @@ export default function DocPage() {
           </div>
         )}
         
-        <AgentThinkingPanel 
-          isOpen={isThinkingPanelOpen}
-          onToggle={() => setIsThinkingPanelOpen(!isThinkingPanelOpen)}
-        />
-        
-        {/* Toggle button when panel is closed */}
-        {!isThinkingPanelOpen && (
-          <button
-            onClick={() => setIsThinkingPanelOpen(true)}
-            className="fixed right-4 top-20 p-2 bg-white border border-gray-200 rounded-md hover:bg-gray-50 transition-colors"
-            title="Show agent thinking"
-          >
-            <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-            </svg>
-          </button>
-        )}
       </div>
     </div>
   );

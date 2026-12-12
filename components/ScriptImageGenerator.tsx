@@ -1,10 +1,11 @@
 'use client';
 
+import NextImage from 'next/image';
 import React, { useState, useEffect } from 'react';
-import { EnhancedScript, ScriptSection, convertToEnhancedScript } from '@/lib/types/enhanced-script';
+import { ScriptSource, EnhancedScript, ScriptSection, convertToEnhancedScript } from '@/lib/types/enhanced-script';
 
 interface ScriptImageGeneratorProps {
-  scriptData: any;
+  scriptData: ScriptSource;
   onImagesGenerated?: (updatedScript: EnhancedScript) => void;
 }
 
@@ -13,7 +14,7 @@ export default function ScriptImageGenerator({ scriptData, onImagesGenerated }: 
   const [isGenerating, setIsGenerating] = useState(false);
   const [currentSection, setCurrentSection] = useState<number>(0);
   const [errors, setErrors] = useState<string[]>([]);
-  const [generatedImages, setGeneratedImages] = useState<Map<string, any>>(new Map());
+  const [generatedImages, setGeneratedImages] = useState<Map<string, NonNullable<ScriptSection['generatedImage']>>>(new Map());
 
   useEffect(() => {
     if (scriptData) {
@@ -281,7 +282,7 @@ export default function ScriptImageGenerator({ scriptData, onImagesGenerated }: 
               return (
                 <div key={key} className="border border-gray-200 rounded-lg overflow-hidden">
                   <div className="aspect-video relative">
-                    <img
+                    <NextImage unoptimized width={1024} height={1024} referrerPolicy="no-referrer"
                       src={`data:image/png;base64,${imageData.base64}`}
                       alt={`Section ${sectionIndex + 1}`}
                       className="w-full h-full object-cover"

@@ -1,16 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '@/lib/advanced-agents/openai-client';
 import { mockScripts } from '@/lib/mock-data';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
 
 export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   
   try {
-    const { prompt, mcpServer, youtubeKey, targetDuration, searchEnabled, customScripts, testMode } = await request.json();
+    const { prompt, mcpServer, youtubeKey, targetDuration, searchEnabled, testMode } = await request.json();
     
     // Extract a title from the prompt for display purposes
     const title = prompt.split('.')[0].substring(0, 50) + '...';
@@ -48,7 +45,6 @@ export async function POST(request: NextRequest) {
           if (searchEnabled) {
             // Use mock data in test mode
             if (testMode) {
-              console.log('Test mode enabled - using mock data for explore-topic');
               
               // Simulate processing delay
               await new Promise(resolve => setTimeout(resolve, 1500));
@@ -56,14 +52,14 @@ export async function POST(request: NextRequest) {
               // Determine script type based on title/idea
               let scriptType = 'spacex';
               if (title.toLowerCase().includes('humanoid') || title.toLowerCase().includes('robot') || 
-                  idea.toLowerCase().includes('humanoid') || idea.toLowerCase().includes('optimus') ||
-                  idea.toLowerCase().includes('nvidia')) {
+                  prompt.toLowerCase().includes('humanoid') || prompt.toLowerCase().includes('optimus') ||
+                  prompt.toLowerCase().includes('nvidia')) {
                 scriptType = 'humanoid';
               } else if (title.toLowerCase().includes('marie') || title.toLowerCase().includes('curie') || 
-                  idea.toLowerCase().includes('biographie')) {
+                  prompt.toLowerCase().includes('biographie')) {
                 scriptType = 'mariecurie';
               } else if (title.toLowerCase().includes('carbonara') || title.toLowerCase().includes('cooking') ||
-                         idea.toLowerCase().includes('tutoriel')) {
+                         prompt.toLowerCase().includes('tutoriel')) {
                 scriptType = 'cooking';
               }
               
@@ -112,7 +108,7 @@ export async function POST(request: NextRequest) {
               }
             `;
 
-            const completion = await openai.chat.completions.create({
+            const completion = await provider().chat.completions.create({
               model: "gpt-4",
               messages: [
                 {
@@ -137,7 +133,6 @@ export async function POST(request: NextRequest) {
 
           controller.close();
         } catch (error) {
-          console.error('Stream error:', error);
           controller.error(error);
         }
       },
@@ -150,8 +145,7 @@ export async function POST(request: NextRequest) {
         'Connection': 'keep-alive',
       },
     });
-  } catch (error) {
-    console.error('Error in explore-topic:', error);
+  } catch {
     return NextResponse.json({ error: 'Failed to explore topic' }, { status: 500 });
   }
 }
