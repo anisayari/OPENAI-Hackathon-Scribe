@@ -4,10 +4,11 @@ import Link from 'next/link';
 import { Suspense, useMemo, useState, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
-  FirestoreSync, hasConflict, isOfflineDraft, pendingDraft, reconnectedState, recoveredState,
+  FirestoreSync, clearDraftOnSave, hasConflict, isOfflineDraft, pendingDraft, reconnectedState, recoveredState,
   stageDraft, type Changes, type DraftState,
 } from '@/lib/firestore-sync';
 import { cleanDocument, openDocument, sectionsFromEditor } from '@/lib/script-document';
+import { creationPayload, documentCopy } from '@/lib/script-copy';
 import { isProject, projectUrl, validId, type Project } from '@/lib/project-stream';
 import DocumentEditor from '@/components/DocumentEditor';
 import FormattedScriptDisplay from '@/components/FormattedScriptDisplay';
@@ -92,8 +93,6 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
       }
       const source = { ...saved, ...recovered };
       const content = openDocument(source);
-      if (typeof recovered?.title === 'string') content.title = recovered.title;
-      if (typeof source.content === 'string') content.sections = sectionsFromEditor(content.content);
       latest.current = content;
       setRecord(content);
       if (!id) setStatus('local');
@@ -114,6 +113,16 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
       flush();
     };
   }, [id, draft, legacy, key, router]);
+
+  useEffect(() => {
+    if (!['unavailable', 'stale-unavailable', 'offline-unavailable', 'failed', 'saving', 'pending'].includes(status)) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [status]);
 
   const conflict = hasConflict(status);
   const offline = isOfflineDraft(status);
@@ -161,6 +170,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
   async function saveNow() {
     const current = latest.current;
     if (!current || creating.current || offline) return;
+    const clearBackup = clearDraftOnSave(key);
     if (id) {
       if (conflict) {
         if (!serverCopy || !confirm('Overwrite the server copy with your recovered edits?')) return;
@@ -182,23 +192,20 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
         });
       if (!active.current || rejected || latest.current !== current) return;
       if (!ok) return setStatus('failed');
-      try { sessionStorage.removeItem(key); } catch { /* Saved remotely. */ }
+      clearBackup();
       setServerCopy(null);
       setStatus('saved');
       return;
     }
     creating.current = true;
     setStatus('saving');
-    const savedId = await FirestoreSync.saveScript({
-      title: current.title, content: current.content, script: current.sections,
-      storyline: current.storyline, targetDuration: current.targetDuration,
-    });
+    const savedId = await FirestoreSync.saveScript(creationPayload(current));
     if (!savedId) {
       creating.current = false;
       setStatus('failed');
       return;
     }
-    try { sessionStorage.removeItem(key); } catch { /* Saved remotely. */ }
+    clearBackup();
     if (active.current) router.replace('/doc?id=' + savedId);
   }
 
@@ -220,10 +227,10 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     updateScriptContent((latest.current?.content || '') + paragraph.outerHTML);
   }
   function download() {
-    const json = JSON.stringify({
-      title: documentTitle, content: scriptContent,
-      ...(!offline && { storyline: storylineData, targetDuration }),
-    }, null, 2);
+    if (!record) return;
+    const source = original.current;
+    const textOnly = !id && !record.storyline && !('targetDuration' in source) && !('fullData' in source);
+    const json = JSON.stringify(documentCopy(record, offline || textOnly), null, 2);
     const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const anchor = document.createElement('a');
     anchor.download = 'scribe-draft.json';
@@ -242,7 +249,9 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
       <section aria-label="Document status"
         className={`border-b px-4 py-3 text-sm ${conflict ? 'border-amber-200 bg-amber-50' : 'border-gray-200 bg-white'}`}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <p role="status" className="mr-auto max-w-prose">{labels[status]}</p>
+          <p role="status" className="mr-auto max-w-prose">
+            {!id && status === 'failed' ? 'Save not confirmed. Check the workspace before retrying.' : labels[status]}
+          </p>
           <button className="py-1 underline underline-offset-2" onClick={download}>Download copy</button>
           {offline && !compareError && <p role="status">Checking the server copy…</p>}
           {!offline && status !== 'saved' && <button className="rounded bg-gray-900 px-3 py-2 text-white disabled:opacity-50"
@@ -423,7 +432,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
 function ServerVersion({ project }: { project: Project }) {
   // Conflicts only render in the browser after the script has loaded.
   const current = useMemo(() => openDocument(project), [project]);
-  const lines = useMemo(() => sectionsFromEditor(current.content), [current.content]);
+  const lines = current.sections;
   return (
     <details className="mt-2">
       <summary className="cursor-pointer font-medium">Compare with server version</summary>

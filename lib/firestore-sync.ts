@@ -74,24 +74,44 @@ function schedule(id: string, changes: Changes, delay = 2000, listener?: Listene
   entry.timer = setTimeout(() => { void flush(id); }, delay);
 }
 
+// A stalled connection must release the editor. The server may have applied
+// an interrupted write, so leave the backup and original precondition intact.
+async function sendWrite(path: string, method: 'PUT' | 'POST', body: string, requestHeaders: HeadersInit) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const response = await fetch(path, {
+      method, body, headers: requestHeaders, signal: controller.signal,
+      keepalive: method === 'PUT' && new Blob([body]).size < 60000,
+    });
+    const result = response.ok ? await response.json().catch(() => null) : null;
+    if (controller.signal.aborted) throw new Error('Write timed out');
+    return { response, result };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Compare canonical seconds.nanoseconds without floating-point rounding.
+function advances(previous: string, next: string) {
+  return next.length === previous.length ? next > previous : next.length > previous.length;
+}
+
 async function write(id: string, changes: Project, version?: Project): Promise<SyncState> {
-  const body = JSON.stringify(changes);
   try {
     const requestHeaders = new Headers(headers);
-    if (typeof version?.revision === 'string') {
-      requestHeaders.set('If-Match', '"' + version.revision + '"');
+    const previous = version?.revision;
+    if (typeof previous === 'string') {
+      requestHeaders.set('If-Match', '"' + previous + '"');
     }
-    const response = await fetch('/api/scripts/' + id, {
-      method: 'PUT', headers: requestHeaders, body, keepalive: new Blob([body]).size < 60000,
-    });
+    const { response, result } = await sendWrite('/api/scripts/' + id, 'PUT', JSON.stringify(changes), requestHeaders);
     if (response.status === 412) return 'stale';
-    if (!response.ok) return 'failed';
+    if (!response.ok || result?.success === false) return 'failed';
     if (version) {
-      const result = await response.json().catch(() => null);
-      // A proxy can return HTML or a partial response with status 200.
-      // Keep the draft and the old precondition until a write is acknowledged.
-      if (typeof version.revision === 'string' &&
-        (!isProject(result) || !versionedScript(result) || (result.id !== undefined && result.id !== id))) {
+      // A stale or replayed receipt cannot acknowledge the current write.
+      if (typeof previous === 'string' &&
+        (!isProject(result) || !versionedScript(result) || typeof result.revision !== 'string' ||
+          !advances(previous, result.revision) || (result.id !== undefined && result.id !== id))) {
         return 'failed';
       }
       if (typeof result?.revision === 'string') {
@@ -114,6 +134,9 @@ async function flush(id: string): Promise<boolean> {
   if (entry.inFlight) return entry.inFlight;
   entry.inFlight = (async () => {
     while (Object.keys(entry.changes).length) {
+      // This iteration consumes changes that may have scheduled another
+      // idle timer while the preceding write was in flight.
+      clearTimeout(entry.timer);
       const current = entry.changes;
       entry.changes = {};
       entry.listener?.('saving');
@@ -127,6 +150,7 @@ async function flush(id: string): Promise<boolean> {
         return false;
       }
       if (state !== 'saved') {
+        clearTimeout(entry.timer);
         entry.changes = { ...current, ...entry.changes };
         entry.listener?.('failed');
         return false;
@@ -147,9 +171,8 @@ export class FirestoreSync {
 
   static async saveScript(data: Project): Promise<string | null> {
     try {
-      const response = await fetch('/api/scripts', { method: 'POST', headers, body: JSON.stringify(data) });
-      const result = response.ok && await response.json();
-      return validId(result?.id) ? result.id : null;
+      const { result } = await sendWrite('/api/scripts', 'POST', JSON.stringify(data), headers);
+      return result?.success === true && validId(result.id) ? result.id : null;
     } catch {
       return null;
     }
@@ -231,19 +254,36 @@ export function useFirestoreSync() {
   return FirestoreSync;
 }
 
+function removeIfCurrent(key: string, expected: string | null) {
+  try {
+    if (expected !== null && sessionStorage.getItem(key) === expected) sessionStorage.removeItem(key);
+  } catch { /* The remote write already succeeded. */ }
+}
+
+// Capture the whole record, including its revision and conflict flag. An
+// older request must not clear edits made after reopening the same draft.
+export function clearDraftOnSave(key: string) {
+  let expected: string | null = null;
+  try { expected = sessionStorage.getItem(key); } catch { /* Optional storage. */ }
+  return () => removeIfCurrent(key, expected);
+}
+
 export function stageDraft(
   id: string | null, key: string, storage: Project,
   snapshot: Pick<ScriptData, 'title' | 'content'>, state: DraftState,
   notify: (state: DraftState) => void,
 ) {
-  let backup = true;
-  try {
-    sessionStorage.setItem(key, JSON.stringify({
+  let backup: string | null = null;
+  let revision = storage.revision;
+  function persist() {
+    const current = JSON.stringify({
       ...storage, ...snapshot, ...(hasConflict(state) ? { conflict: true } : {}),
-    }));
-  } catch {
-    backup = false;
+    });
+    sessionStorage.setItem(key, current);
+    backup = current;
+    revision = storage.revision;
   }
+  try { persist(); } catch { /* Continue editing in memory. */ }
   // Local edits can continue while the server is unreachable. The editor
   // checks a fresh server revision before enabling either kind of write.
   if (isOfflineDraft(state)) return notify(backup ? 'offline' : 'offline-unavailable');
@@ -251,12 +291,16 @@ export function stageDraft(
   if (hasConflict(state)) return notify(backup ? 'stale' : 'stale-unavailable');
   if (!id) return notify(backup ? 'local' : 'unavailable');
   FirestoreSync.autoSave(id, snapshot, 1200, result => {
-    if (result === 'saved') {
+    // The previous queued write advanced the precondition. Persist that
+    // exact revision before sending the next edit, even if it is interrupted.
+    if (result === 'saving' && backup && revision !== storage.revision) {
       try {
-        const stored = JSON.parse(sessionStorage.getItem(key) || 'null');
-        if (stored?.content === snapshot.content && stored?.title === snapshot.title) sessionStorage.removeItem(key);
-      } catch { /* The remote write already succeeded. */ }
+        if (sessionStorage.getItem(key) === backup) persist();
+      } catch {
+        backup = null;
+      }
     }
+    if (result === 'saved') removeIfCurrent(key, backup);
     if (!backup && result === 'stale') return notify('stale-unavailable');
     notify(!backup && result === 'failed' ? 'unavailable' : result);
   }, storage);

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validId, isProject, type Project } from './project-stream';
+import { validId, isProject, MAX_SCRIPT_BYTES, type Project } from './project-stream';
 
 const id = z.string().refine(validId);
 const editable = z.object({
@@ -58,7 +58,7 @@ function inspect(value: unknown, depth = 0) {
   }
 }
 
-export async function readJson(request: Request, max = 850000): Promise<unknown> {
+export async function readJson(request: Request, max = MAX_SCRIPT_BYTES): Promise<unknown> {
   if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type') || '')) throw new InvalidRequest(415);
   if (!request.body) throw new InvalidRequest();
   if (Number(request.headers.get('content-length')) > max) throw new InvalidRequest(413);
@@ -95,7 +95,7 @@ export function parseBatch(scripts: Array<Project & { id: string }>) {
     if (!validId(id) || seen.has(id)) throw new InvalidRequest();
     seen.add(id);
     const patch = fields.parse(data);
-    if (Buffer.byteLength(JSON.stringify(patch)) > 850000) throw new InvalidRequest(413);
+    if (Buffer.byteLength(JSON.stringify(patch)) > MAX_SCRIPT_BYTES) throw new InvalidRequest(413);
     return { id, patch };
   });
 }

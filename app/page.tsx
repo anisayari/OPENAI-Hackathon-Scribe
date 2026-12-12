@@ -6,6 +6,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { readProject, projectUrl, type Project } from '@/lib/project-stream'
 import { FirestoreSync } from '@/lib/firestore-sync'
+import { readDocumentCopy } from '@/lib/script-copy'
 import AgentThinkingPanel from '@/components/AgentThinkingPanel'
 
 interface Listing { id: string; title: string; targetDuration: number; createdAt: string }
@@ -24,6 +25,8 @@ export default function Home() {
   const scriptPicker = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState('')
+  const [copyError, setCopyError] = useState('')
+  const [loadImages, setLoadImages] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [testMode, setTestMode] = useState(false)
   const [pastProjects, setPastProjects] = useState<Listing[]>([])
@@ -117,6 +120,28 @@ export default function Home() {
     link.download = 'scribe-result.json'
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  }
+
+  const openCopy = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file || busy) return
+    setCopyError('')
+    setImporting(true)
+    try {
+      const copy = await readDocumentCopy(file, loadImages)
+      if (prompt && !confirm('Leave this prompt and open the copy in a new draft?')) return
+      try {
+        router.push(projectUrl(copy))
+      } catch {
+        setCopyError('This tab could not store a new draft. Keep your file and check browser storage.')
+      }
+    } catch (error) {
+      setCopyError(error instanceof Error ? error.message : 'Could not open this copy.')
+    } finally {
+      setImporting(false)
+      setLoadImages(false)
+    }
   }
 
   const insertScripts = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -707,6 +732,22 @@ I want to create a biographical video about Marie Curie. The video should explor
                 Enter to generate. Shift+Enter for a new line.
               </p>
               
+              <details className="mt-4 text-sm text-gray-700">
+                <summary className="cursor-pointer font-medium underline underline-offset-2">Open a downloaded copy</summary>
+                <p id="copy-hint" className="mt-2 text-xs">
+                  Open a Scribe JSON file as a new draft in this tab. The workspace stays unchanged until you save.
+                </p>
+                <label className="mt-3 flex items-center gap-2">
+                  <input type="checkbox" checked={loadImages} disabled={busy}
+                    onChange={event => setLoadImages(event.target.checked)} />
+                  Load linked images from external sites
+                </label>
+                <input type="file" accept=".json,application/json" aria-label="Scribe JSON copy"
+                  aria-describedby="copy-hint" disabled={busy} onChange={openCopy}
+                  className="mt-3 block w-full min-w-0 text-sm file:mr-2 file:rounded-md file:border file:bg-white file:px-3 file:py-2" />
+                {copyError && <p role="alert" className="mt-2 text-sm text-red-700">{copyError}</p>}
+              </details>
+
               {/* Test Mode Indicator */}
               {testMode && (
                 <div role="status" className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">

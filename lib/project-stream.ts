@@ -1,4 +1,5 @@
 export type Project = Record<string, unknown>;
+export const MAX_SCRIPT_BYTES = 850000;
 
 export function isProject(value: unknown): value is Project {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

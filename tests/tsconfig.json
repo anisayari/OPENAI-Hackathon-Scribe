@@ -8,7 +8,7 @@
     "../components/ScriptImageGenerator.tsx", "../components/TypingAssistant.tsx",
     "../app/api/ai/search-images/route.ts", "../app/api/ai/analyze-typing/route.ts",
     "../app/api/ai/selection-action/route.ts",
-    "../lib/agent-events.ts", "../lib/workspace.ts", "../lib/script-document.ts",
+    "../lib/agent-events.ts", "../lib/workspace.ts", "../lib/script-document.ts", "../lib/script-copy.ts",
     "../lib/firestore-sync.ts", "../lib/logger.ts", "../app/api/scripts/**/route.ts",
     "../app/api/fine-tuning/create/route.ts", "../app/api/parse-file/route.ts"
   ]

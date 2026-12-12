@@ -203,15 +203,16 @@ export function buildTimeline(sections: Section[], totalDuration: number) {
 
 export function openDocument(data: Project) {
   const source = isProject(data.fullData) ? { ...data.fullData, ...data } : data;
-  const sections = sectionsFromScript(source.script ?? source.Script);
-  // A saved empty string is intentional. The original generation must not
-  // reappear when someone deletes all of the text and reopens the document.
-  const content = typeof source.content === 'string'
-    ? cleanDocument(source.content)
-    : sections.map(({ timestamp, section, content }) => {
-        const heading = [timestamp, section !== timestamp ? section : ''].filter(Boolean).join(' — ');
-        return '<h2>' + escape(heading) + '</h2><p>' + escape(content) + '</p>';
-      }).join('');
+  // The edited body is authoritative, even inside legacy fullData and even
+  // if deliberately empty. Rebuild the preview and timeline from that body.
+  const edited = typeof source.content === 'string' ? cleanDocument(source.content) : null;
+  const sections = edited === null
+    ? sectionsFromScript(source.script ?? source.Script)
+    : sectionsFromEditor(edited);
+  const content = edited ?? sections.map(({ timestamp, section, content }) => {
+    const heading = [timestamp, section !== timestamp ? section : ''].filter(Boolean).join(' — ');
+    return '<h2>' + escape(heading) + '</h2><p>' + escape(content) + '</p>';
+  }).join('');
   const plan = source.storyline ?? source.Storyline ?? source['Storyline Structure'];
   const list = Array.isArray(plan) ? plan : isProject(plan) && Array.isArray(plan.sections) ? plan.sections : [];
   const outline = list.filter(isProject).map((part, index) => ({
@@ -221,7 +222,7 @@ export function openDocument(data: Project) {
     content: text(part),
   }));
   return {
-    title: text(source.title ?? source.Title) || 'Untitled Script',
+    title: typeof source.title === 'string' ? source.title : text(source.title ?? source.Title) || 'Untitled Script',
     content, sections, storyline: outline.length ? { sections: outline } : null,
     targetDuration: typeof source.targetDuration === 'number' && source.targetDuration > 0 ? source.targetDuration : 1500,
   };

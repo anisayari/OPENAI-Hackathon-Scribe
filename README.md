@@ -84,12 +84,22 @@ Saved links contain an ID. Generated results that were not saved are stored
 in the current tab and opened by an opaque draft key. **Save to workspace**
 makes a draft available on other devices. **Download copy** exports the current
 document as JSON. Close the tab only after saving or downloading a copy.
+
+On the home page choose **Open a downloaded copy** to reopen a UTF-8 JSON
+draft or generated result (up to 8 MiB and subject to browser storage space).
+Each import uses a fresh tab-local ID. The workspace stays unchanged until
+you choose **Save to workspace**. Linked images become alternative text
+unless you opt in to loading their external addresses before choosing the
+file. Only open linked images from a trusted source.
+
 A previously shared link containing document text may still appear in old
 browser or proxy logs. Replace it with the ID-based link.
 
 Edits queue independently for each document. The workspace merges quick
 title and body changes and flushes pending updates when a tab becomes hidden.
-If a save fails, use **Save now** to retry. When the editor itself loads but
+If a save fails, use **Save now** to retry. Writes time out after 30 seconds.
+If creating a script times out, check your workspace before retrying because
+the first request may have succeeded. When the editor itself loads but
 the workspace is unreachable, a pending edit in this tab can still be opened,
 edited and downloaded. This local copy includes only the title and text.
 **Retry** checks the workspace version and restores the outline and target
@@ -104,7 +114,11 @@ you leave the tab.
 
 For API clients, `GET /api/scripts/{id}` returns a `revision` string. Pass
 it in double quotes as the `If-Match` header on each PUT, then use the new
-revision returned by the write. A 412 response requires fetching and reviewing
+revision returned by the write. The returned revision must advance. For large
+projects the editor can omit the duplicate `script` section cache at creation
+to respect the 850,000-byte request limit. The current `content` field always
+takes precedence over a previously generated script.
+A 412 response requires fetching and reviewing
 the current version before retrying. Older clients that omit this header and
 batch writes do not get this protection. The progress channel is process-local
 and needs a single instance or sticky routing.

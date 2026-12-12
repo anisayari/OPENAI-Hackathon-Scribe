@@ -142,3 +142,85 @@ test('deleting suppresses queued edits and invalid IDs cannot reach a URL', asyn
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(fetch.mock.calls[0].arguments[1].method, 'DELETE');
 });
+
+const { readDocumentCopy, documentCopy, creationPayload } = require('../.test-output/lib/script-copy.js');
+const { readJson, fields } = require('../.test-output/lib/project-api.js');
+const copyFile = data => new Blob([JSON.stringify(data)], { type: 'application/json' });
+
+test('downloaded copies reopen as independent tab drafts with outline, timing and active edits', async t => {
+  const calls = t.mock.method(globalThis, 'fetch', assert.fail);
+  const original = openDocument({
+    title: 'Résumé 🖋️',
+    content: '<h2>0:00–0:25 — Hook</h2><p>Edited <strong>text</strong></p>',
+    targetDuration: 95,
+    storyline: { sections: [{ nom: 'Hook', duree_sec: 25, objectifs: ['Explain'] }] },
+    script: [{ content: 'Stale content' }],
+  });
+  const downloaded = documentCopy(original);
+  const restored = await readDocumentCopy(copyFile({
+    ...downloaded, scriptId: 'live_1', id: 'existing', revision: '1.000000000',
+    fullData: { privateNote: 'Do not copy' },
+  }));
+  assert.deepEqual(restored, downloaded);
+  const url = projectUrl(restored);
+  assert.match(url, /^\/doc\?draft=[0-9a-f-]+$/);
+  const saved = JSON.parse(sessionStorage.getItem('scribe:draft:' + url.split('=')[1]));
+  const reopened = openDocument(saved);
+  assert.deepEqual(reopened, original);
+  assert.deepEqual(reopened.sections, [{ timestamp: '0:00–0:25', section: 'Hook', content: 'Edited text' }]);
+  assert.equal(calls.mock.callCount(), 0);
+});
+
+test('legacy exports and deliberately cleared fields override generated content on reopen', async () => {
+  const old = { Title: 'Generated', Script: [{ content: 'Old paragraph' }] };
+  const generated = await readDocumentCopy(copyFile(old));
+  assert.equal(generated.title, 'Generated');
+  assert.match(generated.content, /Old paragraph/);
+  const empty = { title: '', content: '' };
+  const reopened = openDocument({ fullData: { ...old, ...empty } });
+  assert.equal(reopened.title, '');
+  assert.deepEqual(reopened.sections, []);
+  assert.deepEqual(documentCopy(reopened, true), empty);
+  assert.deepEqual(await readDocumentCopy(copyFile({ ...empty, ...old })), empty);
+});
+
+test('copies are sanitized and external image loading is opt-in', async () => {
+  const file = copyFile({
+    title: 'Image', content: '<p onclick="bad()">Hello <b>safe</b><script>bad()</script>' +
+      '<img src="https://images.test/example.png" alt="Photo &amp; text" onerror="bad()"></p>',
+  });
+  const local = await readDocumentCopy(file);
+  assert.equal(local.content, '<p>Hello <b>safe</b>Photo &amp; text</p>');
+  const linked = await readDocumentCopy(file, true);
+  assert.match(linked.content, /<img src="https:\/\/images.test\/example.png"/);
+  assert.match(linked.content, /no-referrer/);
+  assert.doesNotMatch(linked.content, /bad/);
+});
+
+test('invalid or oversized copies do not create a workspace link or a tab draft', async () => {
+  const count = sessionStorage.length;
+  for (const file of [
+    new Blob(['{private']), new Blob([new Uint8Array([255])]), copyFile({ title: 'missing body' }),
+    copyFile({ content: 'missing title' }), copyFile({ scriptId: 'live' }), copyFile({ script: [] }),
+    copyFile({ title: 'X', content: '<script>private</script>' }),
+    copyFile({ title: 'X', content: 'Body', targetDuration: -1 }),
+  ]) await assert.rejects(readDocumentCopy(file), /valid Scribe/);
+  await assert.rejects(readDocumentCopy({ size: 8388609, arrayBuffer: assert.fail }), /8 MiB/);
+  assert.equal(sessionStorage.length, count);
+});
+
+test('large scripts fit the real request limit by dropping only the duplicate section cache', async () => {
+  const title = 'Long copy';
+  const content = 'é'.repeat(225000);
+  const source = openDocument({ title, content: '<p>Short paragraph</p>' });
+  assert.deepEqual(creationPayload(source).script, source.sections);
+  const record = { ...source, content: '<p>' + content + '</p>', sections: [{ ...source.sections[0], content }] };
+  const full = { ...documentCopy(record), script: record.sections };
+  const post = data => new Request('https://scribe.test/api/scripts', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  await assert.rejects(readJson(post(full)), { status: 413 });
+  const accepted = fields.parse(await readJson(post(creationPayload(record))));
+  assert.deepEqual(accepted, documentCopy(record));
+  assert.equal(accepted.content, record.content);
+});

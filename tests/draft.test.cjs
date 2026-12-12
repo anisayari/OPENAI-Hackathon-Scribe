@@ -223,3 +223,108 @@ test('a successful HTTP status without a valid write receipt cannot erase the ba
   assert.deepEqual(headers, Array(3).fill('"1700000000.000001000"'));
   assert.equal(version.revision, '1700000000.000003000');
 });
+
+test('older, equal or rejected receipts never advance the edit base or erase the recovery record', async t => {
+  const storage = fakeStorage(t);
+  storage.full = false;
+  const key = 'scribe:pending:monotonic';
+  const version = { revision: '1700000000.000000009' };
+  const draft = { title: 'Title', content: 'Keep this' };
+  const replies = [
+    { revision: '1699999999.999999999' },
+    { revision: '1700000000.000000008' },
+    { revision: '1700000000.000000009' },
+    { revision: '1700000000.000000010', success: false },
+    { revision: '1700000000.000000010' },
+  ];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    assert.equal(init.headers.get('if-match'), '"1700000000.000000009"');
+    return Response.json(replies.shift());
+  });
+  stageDraft('monotonic', key, version, draft, 'saved', () => {});
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.equal(await FirestoreSync.flush('monotonic'), false);
+    assert.equal(version.revision, '1700000000.000000009');
+    assert.equal(JSON.parse(storage.getItem(key)).content, draft.content);
+  }
+  assert.equal(await FirestoreSync.flush('monotonic'), true);
+  assert.equal(storage.getItem(key), null);
+  assert.equal(version.revision, '1700000000.000000010');
+});
+
+test('late saves cannot delete a reopened draft with a newer version or conflict flag', async t => {
+  const storage = fakeStorage(t);
+  storage.full = false;
+  const key = 'scribe:pending:tab';
+  const version = { revision: '9.999999999' };
+  const draft = { title: 'A', content: 'B' };
+  const reply = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', () => reply.promise);
+  stageDraft('tab', key, version, draft, 'saved', () => {});
+  const writing = FirestoreSync.flush('tab');
+  const reopened = { ...draft, revision: '10.000000000', conflict: true };
+  storage.setItem(key, JSON.stringify(reopened));
+  reply.resolve(Response.json({ revision: '10.000000000' }));
+  assert.equal(await writing, true);
+  assert.deepEqual(JSON.parse(storage.getItem(key)), reopened);
+});
+
+test('stalled writes release the editor and late acknowledgements cannot clear the draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const storage = fakeStorage(t);
+  storage.full = false;
+  const key = 'scribe:pending:timeout';
+  const version = { revision: '1.000000000' };
+  const draft = { title: 'A', content: 'Latest' };
+  const request = t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(Response.json({ success: true, id: 'timeout', revision: '2.000000000' })));
+  }));
+  stageDraft('timeout', key, version, draft, 'saved', () => {});
+  const writing = FirestoreSync.flush('timeout');
+  const creating = FirestoreSync.saveScript(draft);
+  t.mock.timers.tick(30000);
+  assert.equal(await writing, false);
+  assert.equal(await creating, null);
+  assert.equal(version.revision, '1.000000000');
+  assert.equal(JSON.parse(storage.getItem(key)).content, draft.content);
+  request.mock.mockImplementation(async () => Response.json({ id: 'timeout', success: false }));
+  assert.equal(await FirestoreSync.saveScript(draft), null);
+  request.mock.mockImplementation(async () => Response.json({ id: 'timeout', success: true, revision: '2.000000000' }));
+  assert.equal(await FirestoreSync.saveScript(draft), 'timeout');
+  assert.equal(await FirestoreSync.flush('timeout'), true);
+  assert.equal(storage.getItem(key), null);
+});
+
+test('queued saves persist their actual precondition before sending and cannot silently retry on failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const storage = fakeStorage(t);
+  storage.full = false;
+  const key = 'scribe:pending:queued';
+  const version = { revision: '1.000000000' };
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', (_, request) => {
+    const job = Promise.withResolvers();
+    writes.push({ ...job, match: request.headers.get('if-match') });
+    return job.promise;
+  });
+  const edit = content => stageDraft('queued', key, version,
+    { title: 'Title', content }, 'pending', () => {});
+  edit('First');
+  const writing = FirestoreSync.flush('queued');
+  edit('Latest');
+  writes[0].resolve(Response.json({ revision: '1.000000001' }));
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = JSON.parse(storage.getItem(key));
+  assert.equal(pending.content, 'Latest');
+  assert.equal(pending.revision, '1.000000001');
+  assert.equal(writes[1].match, JSON.stringify(pending.revision));
+  writes[1].resolve(new Response(null, { status: 503 }));
+  assert.equal(await writing, false);
+  t.mock.timers.tick(2500);
+  assert.equal(writes.length, 2);
+  assert.equal(recoveredState(version, pending), 'failed');
+  const retry = FirestoreSync.flush('queued');
+  writes[2].resolve(Response.json({ revision: '1.000000002' }));
+  assert.equal(await retry, true);
+  assert.equal(storage.getItem(key), null);
+});
