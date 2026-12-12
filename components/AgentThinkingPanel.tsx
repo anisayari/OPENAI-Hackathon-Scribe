@@ -32,9 +32,11 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
   const thoughtsEndRef = useRef<HTMLDivElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!isVisible || !sessionId) return;
+    cancelButton.current?.focus();
 
     // Connect to SSE endpoint for real-time updates
     const eventSource = new EventSource(`/api/ai/agent-stream?sessionId=${sessionId}`);
@@ -77,7 +79,7 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
 
   useEffect(() => {
     // Auto-scroll to latest thought
-    thoughtsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (thoughts.length) thoughtsEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [thoughts]);
 
   // Inspirational text animation
@@ -154,17 +156,22 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
   if (!isVisible) return null;
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-90 z-50 flex items-center justify-center p-8">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="agents-heading"
+      className="fixed inset-0 bg-black/90 z-50 flex items-center justify-center p-2 sm:p-8"
+    >
       <div className="w-full max-w-6xl h-full bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="p-6 border-b border-gray-200 bg-gray-50">
-          <div className="flex items-center justify-between">
+        <div className="shrink-0 p-3 sm:p-6 border-b border-gray-200 bg-gray-50">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-2xl font-bold text-gray-900">AI Agents at Work</h2>
-              <p className="text-gray-600 mt-1">Watch as our AI agents collaborate to create your script</p>
+              <h2 id="agents-heading" className="text-lg sm:text-2xl font-bold text-gray-900">AI Agents at Work</h2>
+              <p className="hidden sm:block text-gray-600 mt-1">Watch as our AI agents collaborate to create your script</p>
             </div>
-            <div className="flex items-center gap-4">
-              {onCancel && <button className="rounded border px-3 py-1" onClick={onCancel}>Stop waiting</button>}
+            <div className="flex shrink-0 items-center justify-between gap-3">
+              {onCancel && <button ref={cancelButton} className="rounded border px-3 py-2" onClick={onCancel}>Stop waiting</button>}
               <div className="flex items-center gap-2">
                 <div className={`w-3 h-3 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
                 <span className="text-sm font-medium text-gray-700">
@@ -175,7 +182,7 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
           </div>
           
           {/* Progress Bar */}
-          <div className="mt-4">
+          <div className="mt-2 sm:mt-4" role="progressbar" aria-label="Script generation" aria-valuenow={progress}>
             <div className="flex justify-between text-sm text-gray-600 mb-2">
               <span>Progress</span>
               <span>{progress}%</span>
@@ -190,13 +197,13 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
         </div>
 
         {/* Main Content Area */}
-        <div className="flex-1 flex">
+        <div className="min-h-0 flex-1 overflow-y-auto md:flex md:overflow-hidden">
           {/* Thoughts Stream */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="min-w-0 flex-1 md:overflow-y-auto p-4 md:p-6 space-y-4">
             {thoughts.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-full">
-                <div className="relative mb-8">
-                  <div className="w-32 h-32 relative">
+              <div className="flex flex-col items-center justify-center min-h-full">
+                <div className="relative mb-4 md:mb-8">
+                  <div className="w-20 h-20 md:w-32 md:h-32 relative">
                     {/* Outer rotating ring */}
                     <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-full animate-spin" />
                     <div className="absolute inset-1 bg-white rounded-full" />
@@ -214,8 +221,8 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
                   </div>
                 </div>
                 
-                <div className="text-center max-w-2xl px-8">
-                  <h3 className="text-2xl font-bold text-gray-800 mb-4">
+                <div className="text-center max-w-2xl md:px-8">
+                  <h3 className="text-lg md:text-2xl font-bold text-gray-800 mb-4">
                     Initializing AI Agents
                   </h3>
                   
@@ -225,7 +232,7 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
                     </p>
                   </div>
                   
-                  <div className="mt-6 flex items-center justify-center gap-8 text-sm text-gray-500">
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3 lg:gap-8 text-sm text-gray-500">
                     <div className="flex items-center gap-2">
                       <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
                       <span>Systems Online</span>
@@ -251,8 +258,8 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
                 >
                   <div className="flex items-start gap-3">
                     <span className="text-2xl">{getThoughtIcon(thought.type)}</span>
-                    <div className="flex-1">
-                      <div className="flex items-center justify-between mb-2">
+                    <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      <div className="flex flex-wrap items-center justify-between mb-2">
                         <span className="text-sm font-semibold text-gray-800">
                           {thought.agentName}
                         </span>
@@ -270,7 +277,7 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
           </div>
           
           {/* Agent Status Sidebar */}
-          <div className="w-80 border-l border-gray-200 bg-gray-50 p-6">
+          <div className="md:w-80 md:shrink-0 md:overflow-y-auto border-t md:border-t-0 md:border-l border-gray-200 bg-gray-50 p-4 md:p-6">
             <h3 className="text-lg font-semibold text-gray-800 mb-4">Active Agents</h3>
             <div className="space-y-4">
               {['Coordinator Agent', 'Research Agent', 'Structure Agent', 'Writing Agent', 'Advanced Research Agent', 'Showrunner Agent'].map((agent) => {
@@ -335,12 +342,12 @@ export default function AgentThinkingPanel({ isVisible, sessionId, onCancel }: A
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-gray-200 bg-gray-50">
+        <div className="shrink-0 p-3 sm:p-4 border-t border-gray-200 bg-gray-50">
           <div className="flex items-center justify-between">
             <p className="text-sm text-gray-600">
               {thoughts.length} thoughts processed • {actions.length} actions taken
             </p>
-            <p className="text-sm text-gray-500">
+            <p className="hidden sm:block text-sm text-gray-500">
               Powered by advanced AI orchestration
             </p>
           </div>

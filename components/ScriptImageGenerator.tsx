@@ -1,305 +1,220 @@
 'use client';
 
 import NextImage from 'next/image';
-import React, { useState, useEffect } from 'react';
-import { ScriptSource, EnhancedScript, ScriptSection, convertToEnhancedScript } from '@/lib/types/enhanced-script';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { convertToEnhancedScript, type EnhancedScript, type ScriptSection, type ScriptSource } from '../lib/types/enhanced-script';
 
 interface ScriptImageGeneratorProps {
   scriptData: ScriptSource;
   onImagesGenerated?: (updatedScript: EnhancedScript) => void;
 }
 
+interface Preview {
+  source: object;
+  id: ScriptSource['scriptId'];
+  sections: ScriptSection[];
+}
+
+// The document keeps its sections while switching views. Do not retain images
+// after those sections are replaced, or send paid requests again on remount.
+const previews = new WeakMap<object, Preview>();
+
+function determineStyleForSection(section: ScriptSection, index: number) {
+  const content = section.content.toLowerCase();
+  if (index === 0) return 'cinematic';
+  if (content.includes('example') || content.includes('real-life')) return 'documentary';
+  if (content.includes('imagine') || content.includes('future')) return 'futuristic';
+  if (content.includes('personal') || content.includes('emotion')) return 'intimate';
+  return 'cinematic';
+}
+
+async function generateImage(section: ScriptSection, index: number, signal: AbortSignal) {
+  const prompt = section.visualDescription!;
+  const style = determineStyleForSection(section, index);
+  const response = await fetch('/api/generate-image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({ prompt, style, save_to_firestore: true }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result?.success !== true || typeof result.image !== 'string' || !result.image.trim()) {
+    throw new Error(typeof result?.error === 'string' && result.error.trim()
+      ? result.error : 'The image service did not return an image.');
+  }
+  return {
+    base64: result.image,
+    prompt,
+    revisedPrompt: result.revised_prompt,
+    style,
+    generatedAt: new Date().toISOString(),
+    firestoreId: result.firestore_id,
+  };
+}
+
+function sectionErrors(sections: ScriptSection[]) {
+  return sections.flatMap((section, index) => section.imageError ? [`Section ${index + 1}: ${section.imageError}`] : []);
+}
+
 export default function ScriptImageGenerator({ scriptData, onImagesGenerated }: ScriptImageGeneratorProps) {
-  const [enhancedScript, setEnhancedScript] = useState<EnhancedScript | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [currentSection, setCurrentSection] = useState<number>(0);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [generatedImages, setGeneratedImages] = useState<Map<string, NonNullable<ScriptSection['generatedImage']>>>(new Map());
+  const original = useMemo(() => convertToEnhancedScript(scriptData), [scriptData]);
+  const source = Array.isArray(scriptData.script) ? scriptData.script : scriptData;
+  const id = scriptData.scriptId;
+  const [preview, setPreview] = useState(() => previews.get(source));
+  const [currentSection, setCurrentSection] = useState<number | null>(null);
+  const active = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (scriptData) {
-      const enhanced = convertToEnhancedScript(scriptData) as EnhancedScript;
-      enhanced.id = scriptData.scriptId || `script_${Date.now()}`;
-      enhanced.imageGeneration = {
-        status: 'idle',
-        totalImages: enhanced.script.length,
-        completedImages: 0,
-        errors: []
-      };
-      setEnhancedScript(enhanced);
-    }
-  }, [scriptData]);
+    setPreview(previews.get(source));
+    setCurrentSection(null);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [source, id]);
 
-  const generateImageForSection = async (section: ScriptSection, index: number) => {
-    if (!section.visualDescription) return;
+  const sections = preview?.source === source && preview.id === id ? preview.sections : original.script;
+  const eligible = sections.flatMap((section, index) => section.visualDescription ? [index] : []);
+  const completed = eligible.filter(index => sections[index].generatedImage);
+  const remaining = eligible.filter(index => !sections[index].generatedImage);
+  const keyFrames = eligible.filter((index, position) =>
+    (position % 3 === 0 || position === eligible.length - 1) && !sections[index].generatedImage);
+  const errors = sectionErrors(sections);
+  const progress = eligible.length ? completed.length / eligible.length * 100 : 0;
+  const busy = currentSection !== null;
 
+  async function generate(indices: number[]) {
+    if (active.current || !indices.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = controller;
+    const startedAt = new Date().toISOString();
+    let updated = sections;
     try {
-      // Determine style based on section
-      const style = determineStyleForSection(section, index);
-      
-      const response = await fetch('/api/generate-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: section.visualDescription,
-          style: style,
-          save_to_firestore: true
-        })
-      });
-
-      const result = await response.json();
-      
-      if (result.success) {
-        const imageData = {
-          base64: result.image,
-          prompt: section.visualDescription,
-          revisedPrompt: result.revised_prompt,
-          style: style,
-          generatedAt: new Date().toISOString(),
-          firestoreId: result.firestore_id
-        };
-        
-        setGeneratedImages(prev => new Map(prev).set(`${index}`, imageData));
-        
-        // Update the enhanced script
-        setEnhancedScript(prev => {
-          if (!prev) return null;
-          const updated = { ...prev };
-          updated.script[index] = {
-            ...updated.script[index],
-            generatedImage: imageData,
-            imageStatus: 'completed'
-          };
-          if (updated.imageGeneration) {
-            updated.imageGeneration.completedImages++;
-            if (updated.imageGeneration.completedImages === updated.imageGeneration.totalImages) {
-              updated.imageGeneration.status = 'completed';
-              updated.imageGeneration.completedAt = new Date().toISOString();
-            }
-          }
-          return updated;
-        });
-      } else {
-        throw new Error(result.error || 'Failed to generate image');
-      }
-    } catch (error) {
-      console.error(`Error generating image for section ${index}:`, error);
-      setErrors(prev => [...prev, `Section ${index}: ${error instanceof Error ? error.message : 'Unknown error'}`]);
-      
-      setEnhancedScript(prev => {
-        if (!prev) return null;
-        const updated = { ...prev };
-        updated.script[index] = {
-          ...updated.script[index],
-          imageStatus: 'error',
-          imageError: error instanceof Error ? error.message : 'Unknown error'
-        };
-        return updated;
-      });
-    }
-  };
-
-  const generateAllImages = async () => {
-    if (!enhancedScript) return;
-
-    setIsGenerating(true);
-    setErrors([]);
-    
-    setEnhancedScript(prev => {
-      if (!prev) return null;
-      return {
-        ...prev,
-        imageGeneration: {
-          ...prev.imageGeneration!,
-          status: 'in_progress',
-          startedAt: new Date().toISOString()
+      for (const index of indices) {
+        if (signal.aborted) return;
+        setCurrentSection(index);
+        let section: ScriptSection;
+        try {
+          const generatedImage = await generateImage(updated[index], index, signal);
+          section = { ...updated[index], generatedImage, imageStatus: 'completed', imageError: undefined };
+        } catch (error) {
+          const imageError = error instanceof Error && error.message ? error.message : 'Image generation failed.';
+          section = { ...updated[index], imageStatus: 'error', imageError };
         }
-      };
-    });
-
-    // Generate images with a delay to avoid rate limits
-    for (let i = 0; i < enhancedScript.script.length; i++) {
-      setCurrentSection(i);
-      await generateImageForSection(enhancedScript.script[i], i);
-      
-      // Add delay between requests (2 seconds)
-      if (i < enhancedScript.script.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (signal.aborted) return;
+        updated = updated.map((current, position) => position === index ? section : current);
+        const snapshot = { source, id, sections: updated };
+        previews.set(source, snapshot);
+        setPreview(snapshot);
+        // Stop on the first failure. A retry only requests missing sections.
+        if (section.imageError) break;
+        if (index !== indices.at(-1)) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
+      const completedImages = updated.filter(section => section.generatedImage).length;
+      const complete = completedImages === eligible.length;
+      onImagesGenerated?.({
+        ...original,
+        script: updated,
+        imageGeneration: {
+          startedAt,
+          status: complete ? 'completed' : 'partial',
+          completedAt: complete ? new Date().toISOString() : undefined,
+          totalImages: eligible.length,
+          completedImages,
+          errors: sectionErrors(updated),
+        },
+      });
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setCurrentSection(null);
       }
     }
+  }
 
-    setIsGenerating(false);
-    
-    // Notify parent component
-    if (onImagesGenerated && enhancedScript) {
-      onImagesGenerated(enhancedScript);
-    }
-  };
-
-  const generateKeyFrames = async () => {
-    if (!enhancedScript) return;
-
-    // Generate images only for key moments (every 3-4 sections)
-    const keyIndices = [0]; // Always include first
-    for (let i = 3; i < enhancedScript.script.length; i += 3) {
-      keyIndices.push(i);
-    }
-    if (keyIndices[keyIndices.length - 1] !== enhancedScript.script.length - 1) {
-      keyIndices.push(enhancedScript.script.length - 1); // Always include last
-    }
-
-    setIsGenerating(true);
-    setErrors([]);
-
-    for (const index of keyIndices) {
-      setCurrentSection(index);
-      await generateImageForSection(enhancedScript.script[index], index);
-      if (index !== keyIndices[keyIndices.length - 1]) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      }
-    }
-
-    setIsGenerating(false);
-  };
-
-  const determineStyleForSection = (section: ScriptSection, index: number): string => {
-    // Determine style based on content and position
-    const content = section.content.toLowerCase();
-    
-    if (index === 0) return 'cinematic'; // Opening shot
-    if (content.includes('example') || content.includes('real-life')) return 'documentary';
-    if (content.includes('imagine') || content.includes('future')) return 'futuristic';
-    if (content.includes('personal') || content.includes('emotion')) return 'intimate';
-    
-    return 'cinematic'; // Default
-  };
-
-  const downloadAllImages = () => {
-    generatedImages.forEach((imageData, key) => {
+  function downloadAllImages() {
+    for (const index of completed) {
       const link = document.createElement('a');
-      link.href = `data:image/png;base64,${imageData.base64}`;
-      link.download = `script-section-${key}.png`;
+      link.href = `data:image/png;base64,${sections[index].generatedImage?.base64}`;
+      link.download = `script-section-${index + 1}.png`;
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-    });
-  };
-
-  if (!enhancedScript) return null;
-
-  const progress = enhancedScript.imageGeneration
-    ? (enhancedScript.imageGeneration.completedImages / enhancedScript.imageGeneration.totalImages) * 100
-    : 0;
+      link.remove();
+    }
+  }
 
   return (
-    <div className="bg-white rounded-lg shadow-lg p-6">
-      <div className="mb-6">
-        <h3 className="text-xl font-semibold text-gray-900 mb-2">AI Image Generation</h3>
-        <p className="text-gray-600">
-          Generate unique visuals for each section of your script using AI
-        </p>
-      </div>
-
-      {/* Status Overview */}
-      <div className="mb-6 p-4 bg-gray-50 rounded-lg">
-        <div className="flex justify-between items-center mb-2">
-          <span className="text-sm font-medium text-gray-700">Generation Progress</span>
-          <span className="text-sm text-gray-600">
-            {enhancedScript.imageGeneration?.completedImages || 0} / {enhancedScript.imageGeneration?.totalImages || 0} images
-          </span>
-        </div>
-        <div className="w-full bg-gray-200 rounded-full h-2">
-          <div
-            className="bg-gradient-to-r from-blue-500 to-purple-600 h-2 rounded-full transition-all duration-500"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      </div>
-
-      {/* Action Buttons */}
-      <div className="flex gap-3 mb-6">
-        <button
-          onClick={generateAllImages}
-          disabled={isGenerating}
-          className={`flex-1 py-2 px-4 rounded-lg font-medium transition-colors ${
-            isGenerating
-              ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-              : 'bg-blue-600 text-white hover:bg-blue-700'
-          }`}
-        >
-          {isGenerating ? (
-            <span className="flex items-center justify-center">
-              <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-              </svg>
-              Generating Section {currentSection + 1}...
-            </span>
-          ) : (
-            'Generate All Images'
-          )}
-        </button>
-        
-        <button
-          onClick={generateKeyFrames}
-          disabled={isGenerating}
-          className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors disabled:opacity-50"
-        >
-          Generate Key Frames Only
-        </button>
-
-        {generatedImages.size > 0 && (
-          <button
-            onClick={downloadAllImages}
-            className="px-4 py-2 bg-gray-900 text-white rounded-lg hover:bg-gray-800 transition-colors"
-          >
-            Download All
-          </button>
-        )}
-      </div>
-
-      {/* Errors */}
-      {errors.length > 0 && (
-        <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg">
-          <h4 className="font-medium text-red-900 mb-2">Generation Errors:</h4>
-          <ul className="list-disc list-inside text-sm text-red-700">
-            {errors.map((error, index) => (
-              <li key={index}>{error}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Generated Images Preview */}
-      {generatedImages.size > 0 && (
-        <div className="space-y-4">
-          <h4 className="font-medium text-gray-900">Generated Images:</h4>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {Array.from(generatedImages.entries()).map(([key, imageData]) => {
-              const sectionIndex = parseInt(key);
-              const section = enhancedScript.script[sectionIndex];
-              
-              return (
-                <div key={key} className="border border-gray-200 rounded-lg overflow-hidden">
-                  <div className="aspect-video relative">
-                    <NextImage unoptimized width={1024} height={1024} referrerPolicy="no-referrer"
-                      src={`data:image/png;base64,${imageData.base64}`}
-                      alt={`Section ${sectionIndex + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute top-2 left-2 bg-black/70 text-white px-2 py-1 rounded text-sm">
-                      {section.timestamp}
-                    </div>
-                  </div>
-                  <div className="p-3 bg-gray-50">
-                    <p className="text-sm text-gray-700 line-clamp-2">{section.content}</p>
-                    <p className="text-xs text-gray-500 mt-1">Style: {imageData.style}</p>
-                  </div>
-                </div>
-              );
-            })}
+    <div className="min-w-0 rounded-lg bg-white p-3 shadow-lg [overflow-wrap:anywhere] sm:p-6">
+      <h3 className="mb-2 text-xl font-semibold text-gray-900">AI Image Generation</h3>
+      {!eligible.length ? (
+        <p role="status" className="text-gray-700">Add text to your script before generating images.</p>
+      ) : (
+        <>
+          <p className="mb-4 text-gray-700">
+            Each image request may incur a charge. Only missing images are requested.
+            Download your images before editing or closing the document.
+          </p>
+          <div className="mb-4 rounded-lg bg-gray-50 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-sm text-gray-700">
+              <span className="font-medium">Generation Progress</span>
+              <span>{completed.length} / {eligible.length} images</span>
+            </div>
+            <div role="progressbar" aria-label="Generated images" aria-valuenow={completed.length}
+              aria-valuemax={eligible.length} className="h-2 w-full rounded-full bg-gray-200">
+              <div className="h-2 rounded-full bg-blue-600 transition-all" style={{ width: `${progress}%` }} />
+            </div>
           </div>
-        </div>
+          {busy && <p role="status" className="mb-3 text-gray-700">Generating section {currentSection + 1}…</p>}
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <button type="button" onClick={() => generate(remaining)} disabled={busy || !remaining.length}
+              className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+              {completed.length ? 'Generate Missing Images' : 'Generate All Images'} ({remaining.length})
+            </button>
+            <button type="button" onClick={() => generate(keyFrames)} disabled={busy || !keyFrames.length}
+              className="rounded-lg bg-gray-200 px-4 py-2 text-gray-800 hover:bg-gray-300 disabled:opacity-50">
+              Generate Key Frames Only ({keyFrames.length})
+            </button>
+            {completed.length > 0 && (
+              <button type="button" onClick={downloadAllImages}
+                className="rounded-lg bg-gray-900 px-4 py-2 text-white hover:bg-gray-800">
+                Download All
+              </button>
+            )}
+          </div>
+          {errors.length > 0 && (
+            <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
+              <h4 className="mb-2 font-medium">Generation paused. Retry to request missing images.</h4>
+              <ul className="list-inside list-disc text-sm">
+                {errors.map(error => <li key={error}>{error}</li>)}
+              </ul>
+            </div>
+          )}
+          {completed.length > 0 && (
+            <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+              {completed.map(index => {
+                const section = sections[index];
+                const image = section.generatedImage!;
+                return (
+                  <figure key={index} className="min-w-0 overflow-hidden rounded-lg border border-gray-200">
+                    <NextImage unoptimized width={1024} height={1024} referrerPolicy="no-referrer"
+                      src={`data:image/png;base64,${image.base64}`} alt={image.prompt}
+                      className="h-auto w-full" />
+                    <figcaption className="bg-gray-50 p-3 text-sm text-gray-700">
+                      <p className="font-medium">{section.section || `Section ${index + 1}`}
+                        {section.timestamp && section.timestamp !== section.section ? ` · ${section.timestamp}` : ''}
+                      </p>
+                      <p className="line-clamp-2">{section.content}</p>
+                      <p className="mt-1 text-xs text-gray-600">Style: {image.style}</p>
+                    </figcaption>
+                  </figure>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

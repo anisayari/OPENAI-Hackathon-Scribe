@@ -110,3 +110,38 @@ test('text import preserves dates, paragraphs and UTF-8 accents', async () => {
   assert.equal(response.status, 200);
   assert.equal((await response.json()).content, text);
 });
+
+test('conditional saves pass a Firestore precondition and keep sub-millisecond precision', async t => {
+  const { Timestamp } = require('firebase-admin/firestore');
+  let stamp = new Timestamp(1700000000, 1000);
+  let title = 'One', writes = 0;
+  const ref = {
+    get: async () => ({ updateTime: stamp, data: () => ({ title, revision: 'forged', updatedAt: stamp }) }),
+    update: async (data, condition) => {
+      if (!stamp.isEqual(condition.lastUpdateTime)) throw { code: 9 };
+      title = data.title;
+      writes++;
+      stamp = new Timestamp(1700000000, 2000);
+      return { writeTime: stamp };
+    },
+  };
+  t.mock.method(db, 'database', () => ({ collection: () => ({ doc: () => ref }) }));
+  const read = await (await record.GET(new Request(url), context('script'))).json();
+  assert.equal(read.revision, '1700000000.000001000');
+  const save = (tag, title) => {
+    const req = body({ title });
+    req.headers.set('If-Match', tag);
+    return record.PUT(req, context('script'));
+  };
+  for (const tag of ['*', '', 'not-quoted', '"1.1"', '"999999999999.000002000"']) {
+    assert.equal((await save(tag, 'Invalid')).status, 400);
+  }
+  const first = await save('"' + read.revision + '"', 'Two');
+  assert.equal(first.status, 200);
+  const updated = await first.json();
+  assert.equal(updated.updatedAt, read.updatedAt);
+  assert.equal(updated.revision, '1700000000.000002000');
+  assert.equal((await save('"' + read.revision + '"', 'Three')).status, 412);
+  assert.equal(writes, 1);
+  assert.equal(title, 'Two');
+});

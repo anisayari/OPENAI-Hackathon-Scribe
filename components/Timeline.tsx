@@ -1,282 +1,129 @@
 'use client';
 
-import React from 'react';
-
-interface TimelineSection {
-  timeStart: number;
-  timeEnd: number;
-  title: string;
-  content: string;
-  color?: string;
-}
+import { useId } from 'react';
+import { buildTimeline, type Section } from '../lib/script-document';
 
 interface TimelineProps {
-  script: string;
+  sections: Section[];
   totalDuration: number;
 }
 
-export default function Timeline({ script, totalDuration }: TimelineProps) {
-  // Parse script to extract timeline sections
-  const parseScript = (scriptContent: string): TimelineSection[] => {
-    const sections: TimelineSection[] = [];
-    
-    // Try timestamp format first (00:00: content)
-    const timestampRegex = /^(\d{2}:\d{2}):\s*(.+)$/gm;
-    const matches = Array.from(scriptContent.matchAll(timestampRegex));
-    
-    if (matches.length > 0) {
-      matches.forEach((match, index) => {
-        const [, timestamp, content] = match;
-        const [mins, secs] = timestamp.split(':').map(Number);
-        const timeStart = mins * 60 + secs;
-        
-        // Calculate end time based on next timestamp or default duration
-        let timeEnd = timeStart + 30; // Default 30 seconds
-        if (index < matches.length - 1) {
-          const nextMatch = matches[index + 1];
-          const [nextMins, nextSecs] = nextMatch[1].split(':').map(Number);
-          timeEnd = nextMins * 60 + nextSecs;
-        }
-        
-        sections.push({
-          timeStart,
-          timeEnd,
-          title: `Part ${index + 1}`,
-          content: content.trim()
-        });
-      });
-    } else {
-      // Try range format (0-300 seconds: (Act 1) content)
-      const lines = scriptContent.split('\n');
-      lines.forEach((line) => {
-        const match = line.match(/^(\d+)-(\d+)\s*seconds?:\s*\(([^)]+)\)\s*(.+)/);
-        if (match) {
-          const [, startStr, endStr, title, content] = match;
-          sections.push({
-            timeStart: parseInt(startStr),
-            timeEnd: parseInt(endStr),
-            title,
-            content: content.trim()
-          });
-        }
-      });
-    }
-    
-    return sections;
-  };
+const colors = ['bg-blue-700', 'bg-teal-700', 'bg-indigo-700', 'bg-amber-700'];
 
-  const sections = parseScript(script);
-  
-  // Calculate colors for each section
-  const getColorForSection = (index: number): string => {
-    const colors = [
-      'bg-purple-500',
-      'bg-blue-500',
-      'bg-green-500',
-      'bg-yellow-500',
-      'bg-red-500',
-      'bg-indigo-500',
-      'bg-pink-500',
-      'bg-teal-500'
-    ];
-    return colors[index % colors.length];
-  };
+function clock(seconds: number) {
+  const ticks = Math.round(seconds * 100);
+  const minutes = Math.floor(ticks / 6000);
+  const remainder = Math.floor(ticks / 100) % 60;
+  const fraction = String(ticks % 100).padStart(2, '0').replace(/0+$/, '');
+  return minutes + ':' + String(remainder).padStart(2, '0') + (fraction ? '.' + fraction : '');
+}
 
-  const formatTime = (seconds: number): string => {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = seconds % 60;
-    return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
-  };
+type Entry = ReturnType<typeof buildTimeline>['entries'][number];
 
-  const extractKeywords = (text: string): string[] => {
-    // Simple keyword extraction - extract capitalized words and important phrases
-    const words = text.split(/\s+/);
-    const keywords: string[] = [];
-    
-    words.forEach(word => {
-      // Remove punctuation
-      const cleanWord = word.replace(/[.,!?;:'"]/g, '');
-      // Check if word starts with capital letter and is not at sentence start
-      if (cleanWord.length > 3 && /^[A-Z]/.test(cleanWord)) {
-        keywords.push(cleanWord);
-      }
-    });
-    
-    // Also extract some common important words
-    const importantWords = ['communication', 'barrier', 'language', 'culture', 'understanding', 'solution'];
-    words.forEach(word => {
-      const cleanWord = word.toLowerCase().replace(/[.,!?;:'"]/g, '');
-      if (importantWords.includes(cleanWord) && !keywords.includes(cleanWord)) {
-        keywords.push(cleanWord);
-      }
-    });
-    
-    return [...new Set(keywords)].slice(0, 5); // Return max 5 unique keywords
-  };
+function timing(entry: Entry) {
+  if (entry.start === null) return 'No time available';
+  if (entry.end === null) return 'Starts at ' + clock(entry.start) + ' · End unknown';
+  const range = clock(entry.start) + ' – ' + clock(entry.end);
+  if (!entry.estimated) return range;
+  if (entry.suppliedStart) return 'Starts at ' + clock(entry.start) + ' · Estimated end ' + clock(entry.end);
+  return 'Estimated ' + range;
+}
 
-  if (sections.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-full text-gray-500">
-        <p>No timeline data available. Script format not recognized.</p>
-      </div>
-    );
+export default function Timeline({ sections, totalDuration }: TimelineProps) {
+  const id = useId();
+  const { entries, duration, target } = buildTimeline(sections, totalDuration);
+  if (!entries.length) {
+    return <p role="status" className="px-4 py-12 text-center text-gray-600">
+      Write a paragraph or add a heading in Document to start your timeline.
+    </p>;
   }
-
+  const words = entries.reduce((sum, entry) => sum + entry.words, 0);
   return (
-    <div className="h-full bg-gray-50 p-8 overflow-y-auto">
-      <div className="max-w-6xl mx-auto">
-        {/* Timeline Header */}
-        <div className="mb-8 text-center">
-          <h2 className="text-3xl font-bold text-gray-900 mb-2">Video Timeline</h2>
-          <p className="text-lg text-gray-600">Total Duration: {formatTime(totalDuration)}</p>
-          <div className="mt-4 inline-flex items-center gap-6 text-sm text-gray-500">
-            <span className="flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 16h4m10 0h4" />
-              </svg>
-              {sections.length} Sections
-            </span>
-            <span className="flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              {formatTime(totalDuration)}
-            </span>
+    <section aria-labelledby={id} className="mx-auto w-full max-w-4xl px-3 pb-14 sm:px-5 [overflow-wrap:anywhere]">
+      <div className="rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id={id} className="text-xl font-semibold text-gray-950">Video timeline</h2>
+            <p className="mt-1 text-sm text-gray-600">
+              {entries.length} {entries.length === 1 ? 'section' : 'sections'} · {words} {words === 1 ? 'word' : 'words'}
+            </p>
           </div>
+          {target > 0 && <p className="text-sm text-gray-600">
+            Target <strong className="ml-1 font-mono text-lg text-gray-950">{clock(target)}</strong>
+          </p>}
         </div>
-
-        {/* Timeline Bar */}
-        <div className="relative mb-12">
-          <div className="w-full h-16 bg-gray-200 rounded-lg overflow-hidden flex">
-            {sections.map((section, index) => {
-              const widthPercentage = ((section.timeEnd - section.timeStart) / totalDuration) * 100;
-              return (
-                <div
-                  key={index}
-                  className={`h-full ${getColorForSection(index)} relative group cursor-pointer transition-all hover:opacity-90`}
-                  style={{ width: `${widthPercentage}%` }}
-                  title={`${section.title}: ${formatTime(section.timeStart)} - ${formatTime(section.timeEnd)}`}
-                >
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <span className="text-white text-xs font-medium px-1 truncate">
-                      {section.title}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          
-          {/* Time markers */}
-          <div className="absolute w-full flex justify-between mt-2 text-xs text-gray-600">
-            <span>0:00</span>
-            <span>{formatTime(totalDuration / 2)}</span>
-            <span>{formatTime(totalDuration)}</span>
-          </div>
-        </div>
-
-        {/* Timeline Details */}
-        <div className="space-y-8">
-          {sections.map((section, index) => (
-            <div
-              key={index}
-              className="group relative"
-            >
-              {/* Connection Line */}
-              {index < sections.length - 1 && (
-                <div className="absolute left-6 top-16 bottom-0 w-0.5 bg-gray-300" />
-              )}
-              
-              <div className="bg-white rounded-xl shadow-md border border-gray-200 hover:shadow-lg transition-all duration-300 overflow-hidden">
-                {/* Section Header */}
-                <div className={`${getColorForSection(index)} bg-opacity-10 p-6 border-b border-gray-100`}>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className={`w-12 h-12 ${getColorForSection(index)} rounded-full flex items-center justify-center text-white font-bold text-lg`}>
-                        {index + 1}
-                      </div>
-                      <div>
-                        <h3 className="text-xl font-bold text-gray-900">{section.title}</h3>
-                        <div className="flex items-center gap-4 mt-1">
-                          <span className="text-sm font-medium text-gray-600">
-                            {formatTime(section.timeStart)} → {formatTime(section.timeEnd)}
-                          </span>
-                          <span className="text-sm text-gray-500 bg-gray-100 px-2 py-1 rounded">
-                            {section.timeEnd - section.timeStart}s
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    {/* Visual Indicator */}
-                    <div className="hidden group-hover:flex items-center gap-2">
-                      <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                        <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-                
-                {/* Section Content */}
-                <div className="p-6">
-                  <p className="text-gray-700 leading-relaxed text-base">{section.content}</p>
-                  
-                  {/* Visual Elements */}
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {extractKeywords(section.content).map((keyword, i) => (
-                      <span key={i} className="text-xs bg-gray-100 text-gray-600 px-2 py-1 rounded">
-                        {keyword}
-                      </span>
-                    ))}
-                  </div>
-                  
-                  {/* Progress Bar */}
-                  <div className="mt-6">
-                    <div className="flex justify-between text-xs text-gray-500 mb-2">
-                      <span>Section Progress</span>
-                      <span>{Math.round(((section.timeEnd - section.timeStart) / totalDuration) * 100)}%</span>
-                    </div>
-                    <div className="w-full bg-gray-100 rounded-full h-3">
-                      <div
-                        className={`h-3 rounded-full ${getColorForSection(index)} bg-opacity-80 transition-all duration-300`}
-                        style={{ width: `${((section.timeEnd - section.timeStart) / totalDuration) * 100}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
+        {duration > 0 && (
+          <div aria-hidden="true" className="mt-5">
+            <div className="relative h-5 overflow-hidden rounded-md bg-gray-100">
+              {entries.map(({ start, end, estimated }, index) => (
+                start !== null && end !== null && (
+                  <span key={index}
+                    className={`absolute inset-y-0 border-r border-white ${colors[index % colors.length]} ${estimated ? 'opacity-50' : ''}`}
+                    style={{ left: (start / duration) * 100 + '%', width: ((end - start) / duration) * 100 + '%' }}
+                  />
+                )
+              ))}
             </div>
-          ))}
-        </div>
-
-        {/* Timeline Summary */}
-        <div className="mt-8 bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-          <h4 className="text-lg font-semibold text-gray-900 mb-4">Timeline Summary</h4>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div>
-              <p className="text-sm text-gray-600">Total Sections</p>
-              <p className="text-2xl font-bold text-gray-900">{sections.length}</p>
-            </div>
-            <div>
-              <p className="text-sm text-gray-600">Total Duration</p>
-              <p className="text-2xl font-bold text-gray-900">{formatTime(totalDuration)}</p>
-            </div>
-            <div>
-              <p className="text-sm text-gray-600">Average Section</p>
-              <p className="text-2xl font-bold text-gray-900">
-                {formatTime(Math.floor(totalDuration / sections.length))}
-              </p>
-            </div>
-            <div>
-              <p className="text-sm text-gray-600">Script Type</p>
-              <p className="text-2xl font-bold text-gray-900">Video</p>
+            <div className="mt-1 flex justify-between font-mono text-xs text-gray-600">
+              <span>0:00</span><span>{clock(duration / 2)}</span><span>{clock(duration)}</span>
             </div>
           </div>
-        </div>
+        )}
+        {target > 0 && duration > target && <p className="mt-3 text-sm text-amber-800">
+          The script extends beyond the target duration.
+        </p>}
+        {entries.some(entry => entry.estimated) && <p className="mt-3 text-sm text-gray-600">
+          Lighter segments show estimated timing. Available time is divided by word count between known timestamps.
+        </p>}
+        {entries.length > 2 && (
+          <form className="mt-4 flex min-w-0 items-end gap-2" onSubmit={event => {
+            event.preventDefault();
+            const key = new FormData(event.currentTarget).get('section');
+            const detail = document.getElementById(id + '-' + key);
+            if (detail instanceof HTMLDetailsElement) {
+              detail.open = true;
+              detail.querySelector('summary')?.focus();
+              detail.scrollIntoView({ block: 'start' });
+            }
+          }}>
+            <label className="min-w-0 flex-1 text-sm font-medium text-gray-800">
+              Jump to section
+              <select name="section" className="mt-1 block min-h-11 w-full rounded-md border border-gray-300 bg-white px-2">
+                {entries.map((entry, index) => <option key={index} value={index}>{index + 1}. {entry.section}</option>)}
+              </select>
+            </label>
+            <button type="submit" className="min-h-11 rounded-md bg-gray-900 px-4 text-sm font-medium text-white hover:bg-gray-700">
+              Go
+            </button>
+          </form>
+        )}
       </div>
-    </div>
+      <ol className="mt-4 space-y-3">
+        {entries.map((entry, index) => (
+          <li key={index}>
+            <details id={id + '-' + index} open={index === 0} className="group scroll-mt-4 rounded-xl border border-gray-200 bg-white">
+              <summary className="flex cursor-pointer list-none items-center gap-3 rounded-xl p-4 focus-visible:outline-2 focus-visible:outline-blue-700 sm:px-6">
+                <span className={`min-w-8 shrink-0 rounded-md px-2 py-1 text-center text-sm font-semibold text-white ${colors[index % colors.length]}`}>
+                  {index + 1}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold text-gray-950">{entry.section}</span>
+                  <span className="mt-1 block text-sm tabular-nums text-gray-600">{timing(entry)}</span>
+                  {entry.timestamp && !entry.suppliedStart && <span className="block text-xs text-amber-800">
+                    Unrecognized timing “{entry.timestamp}”
+                  </span>}
+                </span>
+                <svg aria-hidden="true" className="size-5 shrink-0 text-gray-600 group-open:rotate-180" viewBox="0 0 20 20" fill="none">
+                  <path d="m5 7 5 5 5-5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                </svg>
+              </summary>
+              <p className="whitespace-pre-wrap border-t border-gray-100 p-4 text-base leading-7 text-gray-800 sm:px-6">
+                {entry.content || 'No text in this section.'}
+              </p>
+            </details>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

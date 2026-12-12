@@ -13,6 +13,10 @@ interface DocumentEditorProps {
 
 export default function DocumentEditor({ content, onChange }: DocumentEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
+  const actionRequest = useRef<AbortController | null>(null);
+  const [actionStatus, setActionStatus] = useState('');
+  useEffect(() => () => { actionRequest.current?.abort(); }, []);
+  const savedRange = useRef<Range | null>(null);
   const [isFocused, setIsFocused] = useState(false);
   const [selectedText, setSelectedText] = useState('');
   const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null);
@@ -24,15 +28,43 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
     }
   }, [content]);
 
+  function rememberSelection() {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (range && editorRef.current?.contains(range.commonAncestorContainer)) {
+      savedRange.current = range.cloneRange();
+    }
+  }
+
+  function restoreSelection() {
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection) return null;
+    let range = savedRange.current;
+    if (!range || !editor.contains(range.commonAncestorContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+    }
+    editor.focus({ preventScroll: true });
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return range;
+  }
+
   const handleInput = () => {
     if (editorRef.current) {
+      setShowSelectionMenu(false);
+      rememberSelection();
       onChange(editorRef.current.innerHTML);
     }
   };
 
   const handleSelection = useCallback(() => {
+    rememberSelection();
     const selection = window.getSelection();
-    if (selection && selection.toString().trim()) {
+    if (selection?.rangeCount && selection.toString().trim() &&
+        editorRef.current?.contains(selection.getRangeAt(0).commonAncestorContainer)) {
       const text = selection.toString();
       setSelectedText(text);
       
@@ -54,105 +86,100 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
     setShowSelectionMenu(false);
 
     if (action === 'research') {
-      window.open(`https://www.google.com/search?q=${encodeURIComponent(text)}`, '_blank');
+      window.open(`https://www.google.com/search?q=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
       return;
     }
 
-    const apiActions = ['rewrite', 'expand', 'summarize', 'explain', 'translate'];
-
-    if (apiActions.includes(action)) {
-      try {
-        const response = await fetch('/api/ai/selection-action', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, action }),
-        });
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({ error: 'Request failed with no JSON response' }));
-          throw new Error(errorData.error || `Failed to perform action: ${action}`);
-        }
-
-        const data = await response.json();
-        const { newText } = data;
-
-        if (newText) {
-          if (editorRef.current) {
-            const selection = window.getSelection();
-            if (selection && selection.rangeCount > 0) {
-              const range = selection.getRangeAt(0);
-              if (!editorRef.current.contains(range.commonAncestorContainer) || range.toString() !== text) {
-                alert('Your selection changed. Select the passage and try again.');
-                return;
-              }
-              range.deleteContents();
-              const lines = newText.split('\n');
-              const fragment = document.createDocumentFragment();
-              lines.forEach((line: string, index: number) => {
-                fragment.appendChild(document.createTextNode(line));
-                if (index < lines.length - 1) {
-                  fragment.appendChild(document.createElement('br'));
-                }
-              });
-              range.insertNode(fragment);
-              range.collapse(false);
-              handleInput();
-            }
-          }
-        }
-      } catch (error) {
-        alert(error instanceof Error ? error.message : 'Editor unavailable.');
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (!range || !editor || !editor.contains(range.commonAncestorContainer) || range.toString() !== text) {
+      setActionStatus('Your selection changed. Select the passage and try again.');
+      return;
+    }
+    // A user may move to another occurrence of the very same words while
+    // the provider is working. Compare both endpoints, not just the text.
+    const expected = range.cloneRange();
+    actionRequest.current?.abort();
+    const request = new AbortController();
+    actionRequest.current = request;
+    setActionStatus('Editing selection…');
+    try {
+      const response = await fetch('/api/ai/selection-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, action }),
+        signal: request.signal,
+      });
+      const result = await response.json().catch(() => null);
+      if (request.signal.aborted) return;
+      if (!response.ok || typeof result?.newText !== 'string' || !result.newText.trim()) {
+        setActionStatus(typeof result?.error === 'string' ? result.error : 'The writing assistant is unavailable.');
+        return;
       }
-    } else {
-      alert(`Action "${action}" is not yet implemented.`);
+      const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!current || !editor.contains(current.commonAncestorContainer) || current.toString() !== text ||
+          expected.compareBoundaryPoints(Range.START_TO_START, current) !== 0 ||
+          expected.compareBoundaryPoints(Range.END_TO_END, current) !== 0) {
+        setActionStatus('Your selection changed. Select the passage and try again.');
+        return;
+      }
+      // insertText preserves Undo and treats provider output as plain text.
+      if (!document.execCommand('insertText', false, result.newText)) {
+        setActionStatus('Could not replace the selection. Please try again.');
+        return;
+      }
+      setActionStatus('Selection updated.');
+    } catch {
+      if (!request.signal.aborted) setActionStatus('The writing assistant is unavailable.');
+    } finally {
+      if (actionRequest.current === request) actionRequest.current = null;
     }
   };
 
   const handleAISuggestion = (suggestion: string) => {
-    // Insert suggestion at cursor position
-    if (editorRef.current) {
-      const selection = window.getSelection();
-      if (selection && selection.rangeCount > 0) {
-        const range = selection.getRangeAt(0);
-        range.deleteContents();
-        range.insertNode(document.createTextNode(suggestion));
-        range.collapse(false);
-        handleInput();
-      }
-    }
+    const range = restoreSelection();
+    if (!range) return;
+    range.deleteContents();
+    range.insertNode(document.createTextNode(suggestion));
+    range.collapse(false);
+    handleInput();
   };
 
   const handleImageInsert = (imageUrl: string) => {
-    if (editorRef.current) {
-      const selection = window.getSelection();
-      if (selection && selection.rangeCount > 0) {
-        const range = selection.getRangeAt(0);
-        if (!editorRef.current.contains(range.commonAncestorContainer) || !/^https:\/\//i.test(imageUrl)) return;
-        const img = document.createElement('img');
-        img.referrerPolicy = 'no-referrer';
-        img.src = imageUrl;
-        img.style.maxWidth = '100%';
-        img.style.height = 'auto';
-        img.style.marginTop = '16px';
-        img.style.marginBottom = '16px';
-        range.insertNode(img);
-        range.collapse(false);
-        handleInput();
-      }
-    }
+    if (!URL.canParse(imageUrl)) return;
+    const url = new URL(imageUrl);
+    if (url.protocol !== 'https:' || url.username || url.password) return;
+    const range = restoreSelection();
+    if (!range) return;
+    const image = document.createElement('img');
+    image.referrerPolicy = 'no-referrer';
+    image.loading = 'lazy';
+    image.alt = '';
+    image.src = url.href;
+    range.insertNode(image);
+    range.setStartAfter(image);
+    range.collapse(true);
+    handleInput();
   };
 
   const formatText = (command: string, value?: string) => {
+    if (!restoreSelection()) return;
     document.execCommand(command, false, value);
     handleInput();
   };
 
   return (
-    <div className="w-full max-w-[816px]">
+    <div className="w-full min-w-0 max-w-[816px]">
       {/* Formatting Toolbar */}
-      <div className={`sticky top-0 bg-white border border-gray-200 rounded-t-lg px-2 py-1 flex items-center space-x-1 transition-opacity ${
-        isFocused ? 'opacity-100' : 'opacity-0'
-      }`}>
+      <div role="group" aria-label="Text formatting"
+        className="sticky top-0 z-10 flex flex-wrap items-center gap-0.5 rounded-t-lg border border-gray-200 bg-white px-1 py-1 sm:gap-1 sm:px-2"
+        onMouseDown={event => {
+          // Keep the text selection while a formatting control is pressed.
+          if ((event.target as Element).closest('button') && !(event.target as Element).closest('dialog')) {
+            event.preventDefault();
+          }
+        }}>
         <button
           onClick={() => formatText('bold')}
           className="p-2 hover:bg-gray-100 rounded text-gray-700"
@@ -234,12 +261,22 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
         
         <div className="w-px h-6 bg-gray-300 mx-1" />
         
-        <ImageSearch onImageSelect={handleImageInsert} />
+        <ImageSearch onOpen={rememberSelection} onImageSelect={handleImageInsert} />
       </div>
 
+      {actionStatus && (
+        <div className="flex items-center justify-between gap-2 border-x border-gray-200 bg-blue-50 px-3 py-2 text-sm text-gray-800">
+          <span role="status">{actionStatus}</span>
+          <button type="button" className="rounded px-2 py-1 underline" onClick={() => {
+            actionRequest.current?.abort();
+            actionRequest.current = null;
+            setActionStatus('');
+          }}>{actionRequest.current ? 'Cancel' : 'Dismiss'}</button>
+        </div>
+      )}
       {/* Document Editor */}
       <div 
-        className="bg-white border border-t-0 border-gray-200 rounded-b-lg min-h-[842px] focus:outline-none"
+        className="bg-white border border-t-0 border-gray-200 rounded-b-lg min-h-[65dvh] md:min-h-[842px] focus:outline-none"
         style={{
           boxShadow: isFocused ? '0 0 0 2px rgba(59, 130, 246, 0.1)' : 'none',
         }}
@@ -247,7 +284,10 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
         <div
           ref={editorRef}
           contentEditable
-          className="px-24 py-16 min-h-[842px] focus:outline-none prose prose-lg max-w-none"
+          role="textbox"
+          aria-label="Script content"
+          aria-multiline="true"
+          className="min-h-[65dvh] max-w-none px-4 py-6 [overflow-wrap:anywhere] focus:outline-none sm:px-12 md:min-h-[842px] md:px-20 md:py-16 [&_img]:max-w-full [&_pre]:whitespace-pre-wrap"
           onInput={handleInput}
           onPaste={event => {
             event.preventDefault();
@@ -255,9 +295,12 @@ export default function DocumentEditor({ content, onChange }: DocumentEditorProp
           }}
           onDrop={event => event.preventDefault()}
           onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
+          onBlur={() => { rememberSelection(); setIsFocused(false); }}
           onMouseUp={handleSelection}
-          onKeyUp={handleSelection}
+          onKeyUp={event => {
+            if (event.key === 'Escape') setShowSelectionMenu(false);
+            else if (event.key !== 'Tab' && event.key !== 'Shift') handleSelection();
+          }}
           style={{
             fontFamily: 'Arial, sans-serif',
             fontSize: '11pt',

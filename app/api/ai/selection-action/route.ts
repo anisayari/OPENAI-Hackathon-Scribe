@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
-import OpenAI from 'openai';
+import { provider } from '../../../../lib/advanced-agents/openai-client';
+import { failure, json, readJson } from '../../../../lib/project-api';
+import { isProject } from '../../../../lib/project-stream';
 
 function getSystemPrompt(action: string): string {
   switch (action) {
@@ -10,7 +11,7 @@ function getSystemPrompt(action: string): string {
     case 'summarize':
       return 'You are a concise writer. Summarize the following text, capturing the main points succinctly. Return only the summarized text, without any preamble.';
     case 'explain':
-        return 'You are a knowledgable teacher. Explain the following concept or text in simple terms. Return only the explanation, without any preamble.';
+        return 'You are a knowledgeable teacher. Explain the following concept or text in simple terms. Return only the explanation, without any preamble.';
     case 'translate':
         return 'You are a multilingual translator. Translate the following text. The user might specify a language. If not, assume a common target language or ask for clarification (though for this API, just translate to English if unsure). Return only the translated text, without any preamble.';
     default:
@@ -19,48 +20,39 @@ function getSystemPrompt(action: string): string {
 }
 
 export async function POST(request: Request) {
-  if (!process.env.OPENAI_API_KEY) {
-    return NextResponse.json(
-      { error: 'Server configuration error: The OPENAI_API_KEY is missing. Please ensure it is set in your .env.local file and restart the server.' },
-      { status: 500 }
-    );
-  }
-
-  const openai = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-  });
-
+  let value: unknown;
   try {
-    const { text, action } = await request.json();
-
-    if (typeof text !== 'string' || !text.trim() || text.length > 16000 || !['expand','rewrite','summarize','explain','translate'].includes(action)) {
-      return NextResponse.json({ error: 'Missing text or action' }, { status: 400 });
-    }
-
-    const response = await openai.chat.completions.create({
+    value = await readJson(request, 100000);
+  } catch (error) {
+    return failure(error);
+  }
+  if (!isProject(value)) return json({ error: 'Invalid selection.' }, 400);
+  const { text, action } = value;
+  if (typeof text !== 'string' || !text.trim() || text.length > 16000 ||
+      typeof action !== 'string' || !['expand', 'rewrite', 'summarize', 'explain', 'translate'].includes(action)) {
+    return json({ error: 'Choose an action and select up to 16,000 characters.' }, 400);
+  }
+  if (request.signal.aborted) return new Response(null, { status: 499 });
+  if (!process.env.OPENAI_API_KEY) return json({ error: 'The writing assistant is unavailable.' }, 503);
+  try {
+    const response = await provider().chat.completions.create({
       model: 'gpt-4o-mini',
       messages: [
-        {
-          role: 'system',
-          content: getSystemPrompt(action),
-        },
-        {
-          role: 'user',
-          content: text,
-        },
+        { role: 'system', content: getSystemPrompt(action) },
+        { role: 'user', content: text },
       ],
       temperature: 0.7,
       max_tokens: 1024,
-    });
-
-    const newText = response.choices[0].message.content?.trim();
-    
-    if (!newText) {
-        return NextResponse.json({ error: 'AI did not return any text.' }, { status: 500 });
+    }, { signal: request.signal, timeout: 45000, maxRetries: 0 });
+    const answer = response.choices[0];
+    const newText = answer?.message.content?.trim();
+    if (answer?.finish_reason === 'length') {
+      return json({ error: 'The response was incomplete. Select a shorter passage and retry.' }, 502);
     }
-
-    return NextResponse.json({ newText });
+    if (!newText) return json({ error: 'The writing assistant returned no text.' }, 502);
+    return json({ newText });
   } catch {
-    return NextResponse.json({ error: 'Failed to process request with AI.' }, { status: 500 });
+    if (request.signal.aborted) return new Response(null, { status: 499 });
+    return json({ error: 'The writing assistant could not complete the request.' }, 502);
   }
-} 
+}

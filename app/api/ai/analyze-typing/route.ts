@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server';
-import { provider } from '@/lib/advanced-agents/openai-client';
-
+import { provider } from '../../../../lib/advanced-agents/openai-client';
 
 export async function POST(request: Request) {
+  const input = await request.json().catch(() => null);
+  const text = input?.text;
+  if (typeof text !== 'string' || text.length < 10 || text.length > 200 || request.signal.aborted) {
+    return NextResponse.json({ suggestions: [] });
+  }
+
   try {
-    const { text } = await request.json();
-
-    if (typeof text !== 'string' || text.length < 10 || text.length > 200) {
-      return NextResponse.json({ suggestions: [] });
-    }
-
     const response = await provider().chat.completions.create({
       model: 'gpt-4-turbo-preview',
       messages: [
@@ -40,12 +39,13 @@ Return suggestions in JSON format:
       temperature: 0.7,
       max_tokens: 500,
       response_format: { type: 'json_object' }
-    });
+    }, { signal: request.signal });
 
-    const suggestions = JSON.parse(response.choices[0].message.content || '{"suggestions": []}');
-    
-    return NextResponse.json(suggestions);
+    const content = response.choices[0]?.message.content;
+    const suggestions = content && JSON.parse(content)?.suggestions;
+    if (!Array.isArray(suggestions)) throw new Error();
+    return NextResponse.json({ suggestions });
   } catch {
-    return NextResponse.json({ suggestions: [] });
+    return NextResponse.json({ error: 'Writing suggestions are unavailable.' }, { status: 503 });
   }
 }

@@ -30,11 +30,11 @@ export default function Header({
     <>
       <header className="bg-white border-b border-gray-200">
         <div className="px-4 py-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <button
                 onClick={() => router.push('/')}
-                className="hover:opacity-80 transition-opacity"
+                className="shrink-0 hover:opacity-80 transition-opacity"
                 title="Go to home"
               >
                 <svg className="w-8 h-8 text-blue-600" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -48,6 +48,8 @@ export default function Header({
               {isEditingTitle ? (
                 <input
                   type="text"
+                  aria-label="Script title"
+                  maxLength={512}
                   value={title}
                   onChange={(e) => onTitleChange(e.target.value)}
                   onBlur={() => setIsEditingTitle(false)}
@@ -56,33 +58,33 @@ export default function Header({
                       setIsEditingTitle(false);
                     }
                   }}
-                  className="text-lg font-normal text-gray-700 bg-transparent border-b border-gray-300 focus:border-blue-600 focus:outline-none px-1"
+                  className="w-full min-w-0 text-lg font-normal text-gray-700 bg-transparent border-b border-gray-300 focus:border-blue-600 focus:outline-none px-1"
                   autoFocus
                 />
               ) : (
-                <h1 
-                  className="text-lg font-normal text-gray-700 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded"
-                  onClick={() => setIsEditingTitle(true)}
-                >
-                  {title}
+                <h1 className="min-w-0 text-lg font-normal text-gray-800">
+                  <button type="button" className="block max-w-full truncate rounded px-2 py-1 text-left hover:bg-gray-50"
+                    title="Edit script title" onClick={() => setIsEditingTitle(true)}>
+                    {title || 'Untitled Script'}
+                  </button>
                 </h1>
               )}
             </div>
 
-            <div className="flex items-center space-x-3">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
               <button
                 onClick={() => router.push('/')}
-                className="flex items-center space-x-2 px-4 py-2 bg-gray-900 text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors"
+                className="flex min-h-10 items-center justify-center gap-1 px-2 py-2 sm:gap-2 sm:px-3 bg-gray-900 text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                 </svg>
-                <span>Create new topic</span>
+                <span><span className="hidden lg:inline">Create </span>New<span className="hidden md:inline"> topic</span></span>
               </button>
               
               <button
-                onClick={() => setIsListening(!isListening)}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                aria-pressed={isListening} onClick={() => setIsListening(!isListening)}
+                className={`flex min-h-10 items-center justify-center gap-1 px-2 py-2 sm:gap-2 sm:px-3 rounded-md text-sm font-medium transition-colors ${
                   isListening
                     ? 'bg-red-50 text-red-700 hover:bg-red-100'
                     : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
@@ -107,14 +109,14 @@ export default function Header({
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
                     </svg>
-                    <span>Start Voice</span>
+                    <span><span className="hidden md:inline">Start </span>Voice</span>
                   </>
                 )}
               </button>
 
-              <button 
+              <button
                 onClick={() => setShowFineTuningPanel(true)}
-                className="flex items-center space-x-2 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-md transition-colors"
+                className="flex min-h-10 items-center gap-1 px-2 py-2 text-sm sm:gap-2 sm:px-3 font-medium text-gray-700 hover:bg-gray-100 rounded-md transition-colors"
                 title="Fine-tune Writing Style"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -123,11 +125,7 @@ export default function Header({
                 <span>Fine-tune</span>
               </button>
 
-              <button className="p-2 text-gray-600 hover:bg-gray-100 rounded-md">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
-                </svg>
-              </button>
+
             </div>
           </div>
         </div>

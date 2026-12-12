@@ -13,9 +13,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <head>
-        <link rel="stylesheet" href="https://use.typekit.net/xtq8vic.css" />
-      </head>
+      {process.env.SCRIBE_TYPEKIT === 'true' && (
+        <head>
+          <link rel="stylesheet" href="https://use.typekit.net/xtq8vic.css" referrerPolicy="no-referrer" />
+        </head>
+      )}
       <body className="antialiased">
         {children}
       </body>

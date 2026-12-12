@@ -2,15 +2,24 @@ import { isProject, validId, type Project } from './project-stream';
 
 export type ScriptData = Project & { id?: string; title: string; content: string; targetDuration?: number };
 export type Changes = Partial<Pick<ScriptData, 'title' | 'content' | 'targetDuration'>>;
-export type SyncState = 'pending' | 'saving' | 'saved' | 'failed';
-export type DraftState = SyncState | 'local' | 'stale' | 'unavailable' | 'stale-unavailable';
+export type SyncState = 'pending' | 'saving' | 'saved' | 'failed' | 'stale';
+export type DraftState = SyncState | 'local' | 'unavailable' | 'stale-unavailable';
 type Listener = (status: SyncState) => void;
 
 export function hasConflict(state: DraftState) {
   return state === 'stale' || state === 'stale-unavailable';
 }
 
+export function recoveredState(saved: Project, draft: Project): DraftState {
+  if (draft.conflict === true) return 'stale';
+  const matches = typeof draft.revision === 'string'
+    ? draft.revision === saved.revision
+    : draft.updatedAt != null && draft.updatedAt === saved.updatedAt;
+  return matches ? 'failed' : 'stale';
+}
+
 interface Pending {
+  version?: Project;
   changes: Changes;
   timer?: ReturnType<typeof setTimeout>;
   inFlight?: Promise<boolean>;
@@ -21,26 +30,40 @@ const headers = { 'Content-Type': 'application/json' };
 const pending = new Map<string, Pending>();
 const deleting = new Set<string>();
 
-function schedule(id: string, changes: Changes, delay = 2000, listener?: Listener) {
+function schedule(id: string, changes: Changes, delay = 2000, listener?: Listener, version?: Project) {
   if (!validId(id) || deleting.has(id)) return;
   const entry: Pending = pending.get(id) ?? { changes: {} };
   pending.set(id, entry);
   entry.listener = listener ?? entry.listener;
+  entry.version ??= version;
   Object.assign(entry.changes, changes);
   entry.listener?.('pending');
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => { void flush(id); }, delay);
 }
 
-async function write(id: string, changes: Project) {
+async function write(id: string, changes: Project, version?: Project): Promise<SyncState> {
   const body = JSON.stringify(changes);
   try {
+    const requestHeaders = new Headers(headers);
+    if (typeof version?.revision === 'string') {
+      requestHeaders.set('If-Match', '"' + version.revision + '"');
+    }
     const response = await fetch('/api/scripts/' + id, {
-      method: 'PUT', headers, body, keepalive: new Blob([body]).size < 60000,
+      method: 'PUT', headers: requestHeaders, body, keepalive: new Blob([body]).size < 60000,
     });
-    return response.ok;
+    if (response.status === 412) return 'stale';
+    if (!response.ok) return 'failed';
+    if (version) {
+      const result = await response.json().catch(() => null);
+      if (typeof result?.revision === 'string') {
+        version.revision = result.revision;
+        version.updatedAt = result.updatedAt;
+      }
+    }
+    return 'saved';
   } catch {
-    return false;
+    return 'failed';
   }
 }
 
@@ -56,7 +79,16 @@ async function flush(id: string): Promise<boolean> {
       const current = entry.changes;
       entry.changes = {};
       entry.listener?.('saving');
-      if (!await write(id, current)) {
+      const state = await write(id, current, entry.version);
+      if (state === 'stale') {
+        // Even visibilitychange or pagehide must not retry a conflict. The
+        // latest draft remains in the editor and its per-tab recovery store.
+        clearTimeout(entry.timer);
+        pending.delete(id);
+        entry.listener?.('stale');
+        return false;
+      }
+      if (state !== 'saved') {
         entry.changes = { ...current, ...entry.changes };
         entry.listener?.('failed');
         return false;
@@ -96,9 +128,9 @@ export class FirestoreSync {
     }
   }
 
-  static async updateScript(id: string, changes: Changes) {
+  static async updateScript(id: string, changes: Changes, version?: Project, listener?: Listener) {
     if (!validId(id) || deleting.has(id)) return false;
-    schedule(id, changes);
+    schedule(id, changes, 2000, listener, version);
     return flush(id);
   }
 
@@ -152,7 +184,9 @@ export function stageDraft(
 ) {
   let backup = true;
   try {
-    sessionStorage.setItem(key, JSON.stringify({ ...storage, ...snapshot }));
+    sessionStorage.setItem(key, JSON.stringify({
+      ...storage, ...snapshot, ...(hasConflict(state) ? { conflict: true } : {}),
+    }));
   } catch {
     backup = false;
   }
@@ -166,6 +200,7 @@ export function stageDraft(
         if (stored?.content === snapshot.content && stored?.title === snapshot.title) sessionStorage.removeItem(key);
       } catch { /* The remote write already succeeded. */ }
     }
+    if (!backup && result === 'stale') return notify('stale-unavailable');
     notify(!backup && result === 'failed' ? 'unavailable' : result);
-  });
+  }, storage);
 }

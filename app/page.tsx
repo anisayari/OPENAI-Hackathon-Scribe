@@ -11,16 +11,23 @@ import AgentThinkingPanel from '@/components/AgentThinkingPanel'
 interface Listing { id: string; title: string; targetDuration: number; createdAt: string }
 interface Clip { title: string; description: string; thumbnail: string }
 
+const promptLimit = 20000
+const sizeWarning = 'Shorten your prompt to 20,000 characters or fewer.'
+
 export default function Home() {
   const router = useRouter()
   const [prompt, setPrompt] = useState('')
   const [mcpServer, setMcpServer] = useState('youtube')
   const [targetDuration, setTargetDuration] = useState(1500)
   const [searchEnabled, setSearchEnabled] = useState(true)
-  const [customScripts, setCustomScripts] = useState<File[]>([])
+  const promptInput = useRef<HTMLTextAreaElement>(null)
+  const scriptPicker = useRef<HTMLInputElement>(null)
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [testMode, setTestMode] = useState(false)
   const [pastProjects, setPastProjects] = useState<Listing[]>([])
+  const [projectListState, setProjectListState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [notice, setNotice] = useState('')
   const [download, setDownload] = useState<Project | null>(null)
   const generation = useRef<AbortController | null>(null)
@@ -32,6 +39,7 @@ export default function Home() {
   const testModePrompt = `I want to create a video about the evolution of humanoid robots from science fiction to economic revolution. The video should explore the history from early mechanical automatons to modern AI-powered humanoids like NVIDIA's Project GR00T and Tesla's Optimus. I'd like to cover key milestones, breakthrough technologies, and analyze the profound impact on the global economy, job markets, and society as we transition into an era where humanoid robots become commonplace.`
   const [results, setResults] = useState<Clip[]>([])
   const [isRecording, setIsRecording] = useState(false)
+  const [requestingMicrophone, setRequestingMicrophone] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
   const [audioLevel, setAudioLevel] = useState(0)
   const [isEnhancing, setIsEnhancing] = useState(false)
@@ -44,20 +52,24 @@ export default function Home() {
   const animationFrameRef = useRef<number | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const recordingStartTimeRef = useRef<number | null>(null)
+  const busy = importing || isLoading || requestingMicrophone || isRecording || isTranscribing || isEnhancing
 
   const handleSubmit = async () => {
-    if (!prompt.trim() || generation.current || isRecording || isTranscribing || isEnhancing) return
+    if (!prompt.trim() || generation.current || recordRequest.current || busy) return
+    if (prompt.trim().length > promptLimit) {
+      setNotice(sizeWarning)
+      return
+    }
     const controller = new AbortController()
     generation.current = controller
     setNotice('')
     setDownload(null)
     setIsLoading(true)
     setResults([])
-    const sessionId = crypto.randomUUID()
-    setAgentSessionId(sessionId);
-    setShowAgentPanel(true);
-
     try {
+      const sessionId = crypto.randomUUID()
+      setAgentSessionId(sessionId)
+      setShowAgentPanel(true)
       const endpoint = useAdvancedGeneration 
         ? '/api/ai/generate-advanced-script'
         : '/api/ai/explore-topic-agents';
@@ -107,16 +119,55 @@ export default function Home() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      setCustomScripts(Array.from(e.target.files))
+  const insertScripts = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.currentTarget.files || [])
+    e.currentTarget.value = ''
+    if (!files.length || busy) return
+    setImportError('')
+    setImporting(true)
+    let inserted = false
+    try {
+      const decoder = new TextDecoder('utf-8', { fatal: true })
+      let next = prompt
+      for (const file of files) {
+        if (!/\.(txt|md)$/i.test(file.name)) {
+          setImportError('Choose .txt or .md files. No text was inserted.')
+          return
+        }
+        // Bound each read before decoding. The server limit counts UTF-16 code units.
+        if (file.size > promptLimit * 4) {
+          setImportError('No text was inserted. The combined prompt must fit within 20,000 characters.')
+          return
+        }
+        const text = decoder.decode(await file.arrayBuffer()).replace(/\r\n?/g, '\n')
+        if (!text.trim() || text.includes('\0')) {
+          setImportError('Choose non-empty text files. No text was inserted.')
+          return
+        }
+        next = next ? next + '\n\n' + text : text
+        if (next.length > promptLimit) {
+          setImportError('No text was inserted. The combined prompt must fit within 20,000 characters.')
+          return
+        }
+      }
+      // Commit the entire selection together. Only the editable text enters the prompt.
+      setPrompt(next)
+      inserted = true
+    } catch {
+      setImportError('Could not read the selection as UTF-8 text. No text was inserted.')
+    } finally {
+      setImporting(false)
+      requestAnimationFrame(() => {
+        if (inserted) promptInput.current?.focus()
+        else scriptPicker.current?.focus()
+      })
     }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
-      handleSubmit()
+      if (!e.repeat) handleSubmit()
     }
   }
 
@@ -194,7 +245,7 @@ export default function Home() {
 
   // Enhanced context cleaning using AI
   const enhanceContext = async () => {
-    if (!prompt.trim() || isEnhancing) return
+    if (!prompt.trim() || testMode || busy || recordRequest.current) return
 
     setIsEnhancing(true)
     try {
@@ -241,9 +292,10 @@ export default function Home() {
   }
 
   const startRecording = async () => {
-    if (recordRequest.current || generation.current || isTranscribing) return
+    if (testMode || recordRequest.current || generation.current || busy) return
     const request = new AbortController()
     recordRequest.current = request
+    setRequestingMicrophone(true)
     setNotice('')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -302,6 +354,8 @@ export default function Home() {
         setNotice('Cannot record audio. Check microphone permissions.')
         setIsRecording(false)
       }
+    } finally {
+      if (!request.signal.aborted) setRequestingMicrophone(false)
     }
   }
 
@@ -316,20 +370,24 @@ export default function Home() {
     releaseMicrophone()
   }, [])
 
-  // Fetch past projects
-  useEffect(() => {
-    fetchPastProjects()
-  }, [])
-  
-  const fetchPastProjects = async () => {
+  // Listing scripts reads Firestore. Keep the demo independent of a configured workspace.
+  const viewProjects = async () => {
+    setShowNewProject(false)
+    if (projectListState === 'loading' || projectListState === 'ready') return
+    setProjectListState('loading')
     try {
       const items = await FirestoreSync.listScripts()
-      setPastProjects(items.map(item => ({
-        id: String(item.id), title: String(item.title || 'Untitled Script'),
-        createdAt: String(item.createdAt || ''), targetDuration: Number(item.targetDuration) || 0,
-      })))
+      setPastProjects(items.map(item => {
+        const created = new Date(String(item.createdAt || ''))
+        return {
+          id: String(item.id), title: String(item.title || 'Untitled Script'),
+          createdAt: Number.isFinite(created.getTime()) ? created.toLocaleDateString() : 'Unknown date',
+          targetDuration: Number(item.targetDuration) || 0,
+        }
+      }))
+      setProjectListState('ready')
     } catch {
-      setNotice('Unable to load previous scripts. Check your workspace connection.')
+      setProjectListState('error')
     }
   }
 
@@ -351,7 +409,7 @@ export default function Home() {
         {notice} {download && <button className="underline" onClick={downloadResult}>Download script</button>}
       </div>}
       {/* Header */}
-      <header className="bg-white border-b border-gray-200">
+      <header inert={showAgentPanel} className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center py-4">
             <div className="flex items-center space-x-4">
@@ -364,7 +422,8 @@ export default function Home() {
               <h1 className="text-xl font-semibold text-gray-900">Script Generator</h1>
             </div>
             <button
-              onClick={() => setShowNewProject(!showNewProject)}
+              onClick={() => showNewProject ? viewProjects() : setShowNewProject(true)}
+              disabled={busy}
               className="flex items-center space-x-2 px-4 py-2 bg-gray-900 text-white rounded-md text-sm font-medium hover:bg-gray-800 transition-colors"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -377,13 +436,20 @@ export default function Home() {
       </header>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col">
+      <div inert={showAgentPanel} className="flex-1 flex flex-col">
         {!showNewProject ? (
           /* Past Projects View */
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
             <h2 className="text-2xl font-bold text-gray-900 mb-6">Your Projects</h2>
             
-            {pastProjects.length === 0 ? (
+            {projectListState === 'loading' ? (
+              <p role="status">Loading projects…</p>
+            ) : projectListState === 'error' ? (
+              <p role="alert">
+                Unable to load previous scripts. Check your workspace connection.{' '}
+                <button className="underline" onClick={viewProjects}>Retry</button>
+              </p>
+            ) : pastProjects.length === 0 ? (
               <div className="text-center py-12">
                 <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -421,7 +487,7 @@ export default function Home() {
                         {project.title || 'Untitled Script'}
                       </h3>
                       <p className="mt-2 text-sm text-gray-500">
-                        Created: {new Date(project.createdAt).toLocaleDateString()}
+                        Created: {project.createdAt}
                       </p>
                       <p className="mt-1 text-sm text-gray-500">
                         Duration: {Math.floor((project.targetDuration || 0) / 60)} minutes
@@ -433,8 +499,9 @@ export default function Home() {
                         e.stopPropagation()
                         deleteProject(project.id)
                       }}
-                      disabled={deletingId === project.id}
-                      className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity p-2 bg-white/90 hover:bg-red-50 rounded-full shadow-sm"
+                      disabled={deletingId !== null}
+                      aria-label={`Delete ${project.title}`}
+                      className="absolute top-2 right-2 p-2 bg-white/90 hover:bg-red-50 rounded-full shadow-sm"
                     >
                       {deletingId === project.id ? (
                         <svg className="w-5 h-5 text-gray-400 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -482,31 +549,37 @@ export default function Home() {
           {/* Prompt Area */}
           <div className="flex-1 flex items-center justify-center">
             <div className="w-full max-w-2xl">
-              <h1 className="text-3xl font-normal text-gray-900 text-center mb-8">What do you want to create today?</h1>
+              <h2 id="prompt-heading" className="text-3xl font-normal text-gray-900 text-center mb-8">What do you want to create today?</h2>
               <div className="relative">
                 <div className={`relative bg-white rounded-lg shadow-sm overflow-hidden border border-gray-200 ${
                   isEnhancing ? 'rainbow-shadow-effect' : ''
                 }`}>
                   <textarea
+                    ref={promptInput}
+                    aria-labelledby="prompt-heading"
+                    aria-describedby="prompt-keys"
                     value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
+                    onChange={(e) => {
+                      setPrompt(e.target.value)
+                      if (notice === sizeWarning) setNotice('')
+                    }}
                     onKeyDown={handleKeyDown}
                     placeholder="Describe your video idea in detail...
 
 Example:
 I want to create a biographical video about Marie Curie. The video should explore her revolutionary scientific discoveries, her journey from Poland to France, her pioneering work on radioactivity, becoming the first woman to win a Nobel Prize, and the obstacles she overcame as a woman in the early 20th century scientific world. Include her personal struggles, her partnership with Pierre Curie, and her lasting impact on science and society."
-                    className="w-full h-48 p-4 text-gray-900 placeholder-gray-400 bg-white focus:outline-none resize-none border-0 rounded-lg"
-                    disabled={isLoading || isRecording || isTranscribing || isEnhancing}
+                    className="w-full h-48 p-4 text-gray-900 placeholder-gray-400 bg-white focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 resize-none border-0 rounded-lg"
+                    disabled={busy}
                   />
                 
                   {/* Footer with buttons */}
-                  <div className="px-3 py-2 bg-gray-50 border-t border-gray-200 flex items-center justify-between">
+                  <div className="px-3 py-2 bg-gray-50 border-t border-gray-200 flex flex-wrap gap-2 items-center justify-between">
                     <div className="flex items-center gap-1">
                       {/* Voice Recording Button with Audio Level Indicator */}
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => isRecording ? stopRecording() : startRecording()}
-                          disabled={isLoading || isTranscribing || isEnhancing}
+                          disabled={testMode || (busy && !isRecording)}
                           className={`p-1.5 rounded transition-all text-xs select-none ${
                             isRecording
                               ? 'bg-red-100 text-red-600 hover:bg-red-200 scale-110'
@@ -514,7 +587,7 @@ I want to create a biographical video about Marie Curie. The video should explor
                               ? 'text-gray-400 cursor-not-allowed'
                               : 'text-gray-600 hover:bg-gray-200 active:scale-95'
                           }`}
-                          title={isRecording ? "Click to stop recording" : "Click to start recording"}
+                          title={testMode ? "Recording is unavailable in Test Mode" : isRecording ? "Stop recording" : "Start recording"}
                         >
                           {isTranscribing ? (
                             <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -561,10 +634,11 @@ I want to create a biographical video about Marie Curie. The video should explor
                         )}
                       </div>
                       
-                      {/* Attachment button placeholder */}
                       <button
+                        disabled={busy}
+                        onClick={() => scriptPicker.current?.click()}
                         className="p-1.5 rounded text-gray-600 hover:bg-gray-200 transition-all"
-                        title="Attach files"
+                        title="Insert text from .txt or .md files"
                       >
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
@@ -572,18 +646,18 @@ I want to create a biographical video about Marie Curie. The video should explor
                       </button>
                     </div>
                     
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                       <span className="text-xs text-gray-500">
-                        {prompt.length > 0 && `${prompt.split(' ').filter(w => w).length} words`}
+                        {prompt.trim() && `${prompt.trim().split(/\s+/).length} words`}
                       </span>
                       
                       {/* Enhance Context Button */}
                       {prompt.trim() && (
                         <button
                           onClick={enhanceContext}
-                          disabled={isEnhancing || isLoading}
+                          disabled={testMode || busy}
                           className={`px-3 py-1.5 rounded text-sm font-medium transition-all ${
-                            isEnhancing || isLoading
+                            testMode || busy
                               ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
                               : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                           }`}
@@ -605,9 +679,10 @@ I want to create a biographical video about Marie Curie. The video should explor
                       {/* Submit button */}
                       <button
                         onClick={handleSubmit}
-                        disabled={isLoading || isRecording || isTranscribing || isEnhancing || !prompt.trim()}
+                        disabled={busy || !prompt.trim()}
+                        aria-keyshortcuts="Enter"
                         className={`px-3 py-1.5 rounded text-sm font-medium transition-all ${
-                          isLoading || isRecording || isTranscribing || isEnhancing || !prompt.trim()
+                          busy || !prompt.trim()
                             ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
                             : 'bg-gray-900 text-white hover:bg-gray-800'
                         }`}
@@ -628,23 +703,26 @@ I want to create a biographical video about Marie Curie. The video should explor
                   </div>
                 </div>
               </div>
+              <p id="prompt-keys" className="mt-2 text-xs text-gray-600">
+                Enter to generate. Shift+Enter for a new line.
+              </p>
               
               {/* Test Mode Indicator */}
               {testMode && (
-                <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+                <div role="status" className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
                   <div className="flex items-center">
                     <svg className="w-5 h-5 text-yellow-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                     </svg>
                     <span className="text-sm text-yellow-800">
-                      Test Mode Active - Using mock data (no API calls)
+                      Test Mode uses a sample script. Recording and AI enhancement are disabled.
                     </span>
                   </div>
                 </div>
               )}
               
               {/* Advanced Mode Indicator */}
-              {useAdvancedGeneration && (
+              {useAdvancedGeneration && !testMode && (
                 <div className="mt-4 p-3 bg-purple-50 border border-purple-200 rounded-lg">
                   <div className="flex items-center">
                     <svg className="w-5 h-5 text-purple-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -663,11 +741,12 @@ I want to create a biographical video about Marie Curie. The video should explor
                   <div className="space-y-3">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-2">Platform</label>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2" role="group" aria-label="Platform">
                         {['youtube', 'tiktok', 'instagram'].map((server) => (
                           <button
                             key={server}
                             onClick={() => setMcpServer(server)}
+                            aria-pressed={mcpServer === server}
                             className={`px-3 py-1.5 rounded-md text-sm capitalize transition-all ${
                               mcpServer === server
                                 ? 'bg-gray-900 text-white'
@@ -682,10 +761,11 @@ I want to create a biographical video about Marie Curie. The video should explor
 
 
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                      <label htmlFor="target-duration" className="block text-sm font-medium text-gray-700 mb-2">
                         Target Duration: {targetDuration}s
                       </label>
                       <input
+                        id="target-duration"
                         type="range"
                         min="300"
                         max="3600"
@@ -699,8 +779,11 @@ I want to create a biographical video about Marie Curie. The video should explor
 
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <label className="text-sm font-medium text-gray-700">Web Search</label>
+                      <label htmlFor="web-search" className="text-sm font-medium text-gray-700">Web Search</label>
                       <button
+                        id="web-search"
+                        role="switch"
+                        aria-checked={searchEnabled}
                         onClick={() => setSearchEnabled(!searchEnabled)}
                         className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                           searchEnabled ? 'bg-gray-900' : 'bg-gray-300'
@@ -715,8 +798,12 @@ I want to create a biographical video about Marie Curie. The video should explor
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <label className="text-sm font-medium text-gray-700">Test Mode</label>
+                      <label htmlFor="test-mode" className="text-sm font-medium text-gray-700">Test Mode</label>
                       <button
+                        id="test-mode"
+                        role="switch"
+                        aria-checked={testMode}
+                        disabled={busy}
                         onClick={() => {
                           const newTestMode = !testMode;
                           setTestMode(newTestMode);
@@ -737,8 +824,11 @@ I want to create a biographical video about Marie Curie. The video should explor
                     </div>
                     
                     <div className="flex items-center justify-between">
-                      <label className="text-sm font-medium text-gray-700">Advanced AI</label>
+                      <label htmlFor="advanced-ai" className="text-sm font-medium text-gray-700">Advanced AI</label>
                       <button
+                        id="advanced-ai"
+                        role="switch"
+                        aria-checked={useAdvancedGeneration}
                         onClick={() => setUseAdvancedGeneration(!useAdvancedGeneration)}
                         className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                           useAdvancedGeneration ? 'bg-purple-600' : 'bg-gray-300'
@@ -754,21 +844,25 @@ I want to create a biographical video about Marie Curie. The video should explor
                     </div>
 
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                      <label htmlFor="custom-scripts" className="block text-sm font-medium text-gray-700 mb-2">
                         Custom Scripts
                       </label>
                       <input
+                        ref={scriptPicker}
+                        id="custom-scripts"
                         type="file"
                         multiple
                         accept=".txt,.md"
-                        onChange={handleFileUpload}
+                        disabled={busy}
+                        aria-describedby="script-import-hint"
+                        onChange={insertScripts}
                         className="w-full text-sm text-gray-900 file:mr-2 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-sm file:bg-gray-100 file:text-gray-700 hover:file:bg-gray-200"
                       />
-                      {customScripts.length > 0 && (
-                        <p className="mt-1 text-xs text-gray-600">
-                          {customScripts.length} file(s) selected
-                        </p>
-                      )}
+                      <p id="script-import-hint" className="mt-1 text-xs text-gray-600">
+                        Insert local .txt or .md text into the prompt. Review it before sending. Maximum 20,000 characters total.
+                      </p>
+                      {importing && <p role="status">Reading text…</p>}
+                      {importError && <p role="alert" className="mt-1 text-sm text-red-700">{importError}</p>}
                     </div>
                   </div>
                 </div>
@@ -779,10 +873,11 @@ I want to create a biographical video about Marie Curie. The video should explor
           {/* See all projects button */}
           <div className="mt-8 text-center">
             <button
-              onClick={() => setShowNewProject(false)}
+              onClick={viewProjects}
+              disabled={busy}
               className="text-gray-600 hover:text-gray-900 underline text-sm"
             >
-              See all my projects ({pastProjects.length})
+              See all my projects{projectListState === 'ready' && ` (${pastProjects.length})`}
             </button>
           </div>
           
@@ -790,7 +885,7 @@ I want to create a biographical video about Marie Curie. The video should explor
           {pastProjects.length > 0 && (
             <div className="mt-8">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">Recent Projects</h3>
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {pastProjects.slice(0, 3).map((project) => (
                   <div
                     key={project.id}
@@ -808,7 +903,7 @@ I want to create a biographical video about Marie Curie. The video should explor
                         {project.title || 'Untitled Script'}
                       </h4>
                       <p className="text-sm text-gray-500 mt-1">
-                        {new Date(project.createdAt).toLocaleDateString()}
+                        {project.createdAt}
                       </p>
                       <p className="text-sm text-gray-500">
                         {Math.floor((project.targetDuration || 0) / 60)} minutes
@@ -820,8 +915,9 @@ I want to create a biographical video about Marie Curie. The video should explor
                         e.stopPropagation()
                         deleteProject(project.id)
                       }}
-                      disabled={deletingId === project.id}
-                      className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity p-2 bg-white/90 hover:bg-red-50 rounded-full shadow-sm"
+                      disabled={deletingId !== null}
+                      aria-label={`Delete ${project.title}`}
+                      className="absolute top-2 right-2 p-2 bg-white/90 hover:bg-red-50 rounded-full shadow-sm"
                     >
                       {deletingId === project.id ? (
                         <svg className="w-4 h-4 text-gray-400 animate-spin" fill="none" viewBox="0 0 24 24">

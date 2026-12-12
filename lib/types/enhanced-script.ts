@@ -1,6 +1,7 @@
 // Enhanced Script Data Structure with Image Generation Support
 
 export interface ScriptSection {
+  section?: string;
   timestamp: string;
   content: string;
   duration?: number; // in seconds
@@ -76,7 +77,7 @@ interface SourceOutline {
   objectifs?: string[]; objectives?: string[]; contenu?: string; content?: string; part?: string;
 }
 export interface ScriptSource {
-  script?: { timestamp?: string; content?: string; text?: string }[] | string;
+  script?: { timestamp?: string; section?: string; content?: string; text?: string }[] | string;
   storyline?: { sections: SourceOutline[] } | null;
   storyline_structure?: SourceOutline[];
   scriptId?: string | null;
@@ -87,13 +88,14 @@ export interface ScriptSource {
   productionPlan?: unknown; researchResult?: unknown;
 }
 
-export function convertToEnhancedScript(data: ScriptSource): Partial<EnhancedScript> {
+export function convertToEnhancedScript(data: ScriptSource): EnhancedScript {
   const script: ScriptSection[] = [];
   
   // Handle different script formats
   if (Array.isArray(data.script)) {
     script.push(...data.script.map((item) => ({
-      timestamp: item.timestamp || '00:00',
+      section: item.section,
+      timestamp: item.timestamp || '',
       content: item.content || item.text || '',
       visualDescription: extractVisualDescription(item.content || item.text || '')
     })));
@@ -137,6 +139,7 @@ export function convertToEnhancedScript(data: ScriptSource): Partial<EnhancedScr
   }
 
   return {
+    id: data.scriptId || `script_${Date.now()}`,
     title: data.title || 'Untitled Script',
     prompt: data.prompt || '',
     script,
@@ -158,13 +161,11 @@ export function convertToEnhancedScript(data: ScriptSource): Partial<EnhancedScr
 function extractVisualDescription(content: string): string {
   // Look for visual cues in brackets or specific keywords
   const visualMatch = content.match(/\[([^\]]+)\]/);
-  if (visualMatch) {
-    return visualMatch[1];
-  }
+  if (visualMatch) return visualMatch[1].trim();
   
   // Extract first sentence as fallback
   const firstSentence = content.split(/[.!?]/)[0];
-  return firstSentence || content.substring(0, 100);
+  return firstSentence.trim() || content.trim().substring(0, 100);
 }
 
 // Extract visual themes from section data

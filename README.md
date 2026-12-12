@@ -43,8 +43,11 @@ Open [the workspace](http://127.0.0.1:3000). No credentials are needed
 for the build, automated tests or a local demonstration. Enable **Test Mode**
 before submitting a prompt to the generator. Both generation paths then
 return a sample draft without a model call, YouTube search or database write.
-This switch applies to script generation only. Voice, image generation,
-typing suggestions and training are separate features that may incur costs.
+On the start page, this also disables recording and AI prompt enhancement.
+Importing UTF-8 TXT or Markdown files inserts their text in the visible prompt
+for review. The combined prompt must fit within 20,000 characters.
+Inside the editor, voice, image generation, selection actions, typing
+suggestions and training are separate features that may incur costs.
 
 ## Access and services
 
@@ -69,6 +72,8 @@ Copy `.env.example` to an ignored `.env.local` and set only the services you use
   preview models. For image generation configure the HTTPS
   `CLOUD_FUNCTION_BASE_URL` separately. Remove old diagnostic files from any
   previous deployment after reviewing your retention requirements.
+- By default the editor uses local system fonts. To enable the original
+  external Adobe Fonts stylesheet, set `SCRIBE_TYPEKIT=true` before building.
 - Never commit live credentials. Replace any key or password previously
   included in examples or Git history. Changing the current file alone cannot
   revoke an exposed credential.
@@ -84,11 +89,34 @@ browser or proxy logs. Replace it with the ID-based link.
 
 Edits queue independently for each document. The workspace merges quick
 title and body changes and flushes pending updates when a tab becomes hidden.
-If the network fails, use **Save now** to retry. Check the warning before
-overwriting server changes after recovery. Keep one active editor per script.
-Concurrent edits from different devices can still overwrite each other.
-The progress channel is process-local and needs a single instance or sticky
-routing.
+If the network fails, use **Save now** to retry. When another editor changes
+the server version, automatic writes stop. **Compare with server version**
+shows the saved title and text. Download a copy before choosing **Use server
+version** to discard local changes, or confirm **Save now** to replace the
+version you reviewed. If the server changes again, you will be asked to
+review the newer copy. A storage warning means recent edits may be lost if
+you leave the tab.
+
+For API clients, `GET /api/scripts/{id}` returns a `revision` string. Pass
+it in double quotes as the `If-Match` header on each PUT, then use the new
+revision returned by the write. A 412 response requires fetching and reviewing
+the current version before retrying. Older clients that omit this header and
+batch writes do not get this protection. The progress channel is process-local
+and needs a single instance or sticky routing.
+
+## Preview, timing and images
+
+**Preview** shows a read-only script. **Timeline** uses the section headings
+and explicit timestamps in the editor. Untimed sections share the remaining
+time by word count where possible. Estimated durations are labeled.
+
+**Search images** in the document toolbar uses Pexels by default and needs
+`PEXELS_API_KEY`. Paid fallback search and generation require enabling the
+checkbox in that dialog. The advanced generator has its own provider settings.
+Review the license for each image before using it. In the **Images** view,
+check the requested count before starting generation. Download results before
+editing the script or closing the tab. Leaving the view stops pending work
+in this browser. Providers may still charge for a request already received.
 
 ## Training and voice
 
@@ -153,14 +181,13 @@ scribe-app/
 
 ### TODO
 - [ ] Add user authentication
-- [ ] Implement script versioning
 - [ ] Add export functionality (PDF, DOCX)
 - [ ] Enhance voice commands with more actions
 - [ ] Add collaborative cursors for multi-user editing
 - [ ] Implement script templates library
 - [ ] Add analytics dashboard
 - [ ] Support for multiple languages in AI features
-- [ ] Implement auto-save and version history
+- [ ] Keep a browsable history of saved versions
 - [ ] Add offline mode support
 - [ ] Create browser extension for cross-platform editing
 

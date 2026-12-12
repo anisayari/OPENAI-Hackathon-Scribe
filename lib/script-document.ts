@@ -47,31 +47,158 @@ export function cleanDocument(html: string): string {
   return template.innerHTML;
 }
 
+// The two generators use clock ranges ("0:00-0:15") and offsets
+// ("0-15 seconds"). The editor separates a timestamp and title with an em dash.
+const timestampPrefix = /^(\d+(?::\d{2}){1,2}(?:\s*[-–—]\s*\d+(?::\d{2}){1,2})?|\d+(?:\s*[-–—]\s*\d+)?\s*(?:s|seconds?|secondes?))\s*(?:[:–—-]\s*|$)/i;
+
+function scriptBlocks(script: string) {
+  const blocks: string[] = [];
+  let lines: string[] = [];
+  let grouped = false;
+  function flush() {
+    const block = lines.join('\n').trim();
+    if (block) blocks.push(block);
+    lines = [];
+  }
+  for (const line of script.split(/\r?\n/)) {
+    const value = line.trim();
+    const prefix = timestampPrefix.exec(value);
+    const heading = /^#{1,6}\s+/.test(value);
+    if (prefix || heading) {
+      flush();
+      // Advanced scripts contain several paragraphs under each named scene.
+      grouped = heading || value.slice(prefix?.[0].length).startsWith('(');
+    }
+    if (!value && !grouped) flush();
+    else lines.push(line);
+  }
+  flush();
+  return blocks;
+}
+
 export function sectionsFromScript(script: unknown): Section[] {
   let inputs: [string, unknown][];
   if (Array.isArray(script)) inputs = script.map(item => ['', item]);
   else if (isProject(script)) inputs = Object.entries(script).sort(([a], [b]) =>
     a.localeCompare(b, 'en', { numeric: true }));
-  else inputs = text(script).split(/\r?\n\s*\r?\n/).map(block => ['', block]);
+  else inputs = scriptBlocks(text(script)).map(block => ['', block]);
   return inputs.flatMap(([label, item], index) => {
     const value = isProject(item) ? item : {};
-    const content = text(item).trim();
+    let content = text(item).trim();
     if (!content) return [];
-    const match = /^(\d+:\d{2}|\d+\s*-\s*\d+\s*seconds?)\s*[:–-]\s*/i.exec(content);
+    const supplied = text(value.timestamp).trim();
+    const prefix = supplied ? null : timestampPrefix.exec(content);
+    const labelTiming = /[:a-z]/i.test(label) && readTiming(label) ? label : '';
+    const timestamp = supplied || prefix?.[1] || labelTiming;
+    content = content.slice(prefix?.[0].length ?? 0);
+    const heading = prefix ? /^\(([^)\n]+)\)\s*/.exec(content) : /^#{1,6}\s+([^\n]+)\n+/.exec(content);
+    const title = text(value.section ?? value.title ?? value.name).trim();
+    if (!title && heading) content = content.slice(heading[0].length);
     return [{
-      timestamp: text(value.timestamp) || label || match?.[1] || '',
-      section: text(value.section ?? value.title ?? value.name) || label || 'Section ' + (index + 1),
-      content: content.slice(match?.[0].length ?? 0),
+      timestamp: /^\d+(?:\s*[-–—]\s*\d+)?$/.test(timestamp) ? timestamp + 's' : timestamp,
+      section: title || heading?.[1] || label || 'Section ' + (index + 1),
+      content,
     }];
   });
 }
 
-export function sectionsFromEditor(html: string) {
+export function sectionsFromEditor(html: string): Section[] {
   const template = document.createElement('template');
   template.innerHTML = html;
+  template.content.querySelectorAll('script,style,svg,math,object,iframe,template').forEach(node => node.remove());
   template.content.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
-  template.content.querySelectorAll('p,li,div,h1,h2,h3').forEach(node => node.append('\n\n'));
-  return sectionsFromScript(template.content.textContent || '');
+  const sections: Section[] = [];
+  let heading = '';
+  let parts: string[] = [];
+  function flush() {
+    const content = parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+    parts = [];
+    if (!heading) {
+      for (const section of sectionsFromScript(content)) sections.push(section);
+      return;
+    }
+    const prefix = timestampPrefix.exec(heading);
+    sections.push({
+      timestamp: prefix?.[1] || '',
+      section: heading.slice(prefix?.[0].length ?? 0).trim() || heading,
+      content,
+    });
+  }
+  function visit(node: Node) {
+    if (node.nodeName === '#text') {
+      parts.push(node.textContent || '');
+    } else if (/^H[1-6]$/.test(node.nodeName)) {
+      flush();
+      heading = node.textContent?.trim() || '';
+    } else {
+      const block = /^(P|DIV|LI|PRE|BLOCKQUOTE)$/.test(node.nodeName);
+      if (block) parts.push('\n\n');
+      node.childNodes.forEach(visit);
+      if (block) parts.push('\n\n');
+    }
+  }
+  visit(template.content);
+  flush();
+  return sections;
+}
+
+function seconds(value: string) {
+  if (!/^\d+(?::[0-5]\d){0,2}$/.test(value)) return null;
+  const result = value.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  return Number.isSafeInteger(result) ? result : null;
+}
+
+function readTiming(value: string) {
+  const raw = value.trim().replace(/\s*(?:s|seconds?|secondes?)$/i, '');
+  const parts = raw.split(/\s*[-–—]\s*/);
+  const start = seconds(parts[0]);
+  if (start === null || parts.length > 2) return null;
+  if (parts.length === 1) return { start, end: null };
+  const end = seconds(parts[1]);
+  return end !== null && end > start ? { start, end } : null;
+}
+
+export function buildTimeline(sections: Section[], totalDuration: number) {
+  const target = Number.isFinite(totalDuration) && totalDuration > 0 ? totalDuration : 0;
+  const entries = sections.map(section => {
+    const timing = readTiming(section.timestamp);
+    return {
+      ...section, start: timing?.start ?? null, end: timing?.end ?? null,
+      suppliedStart: Boolean(timing), estimated: false,
+      words: section.content.match(/\S+/g)?.length || 0,
+    };
+  });
+  // Keep the entire supplied range visible even if the script exceeds its target.
+  const duration = entries.reduce((max, entry) => Math.max(max, entry.end ?? entry.start ?? 0), target);
+  let cursor = 0;
+  for (let i = 0; i < entries.length;) {
+    const current = entries[i];
+    if (current.end !== null) {
+      cursor = Math.max(cursor, current.end);
+      i++;
+      continue;
+    }
+    // Divide only unassigned time up to the next supplied start. Leave a
+    // section untimed if the neighboring timestamps leave it no space.
+    let next = i + 1;
+    while (next < entries.length && !entries[next].suppliedStart) next++;
+    const from = current.start ?? cursor;
+    const until = entries[next]?.start ?? duration;
+    if (until > from && from >= cursor) {
+      const group = entries.slice(i, next);
+      const weight = group.reduce((sum, entry) => sum + Math.max(1, entry.words), 0);
+      let used = 0;
+      for (const entry of group) {
+        entry.start = from + (until - from) * (used / weight);
+        used += Math.max(1, entry.words);
+        entry.end = used === weight ? until : from + (until - from) * (used / weight);
+        entry.estimated = true;
+      }
+      cursor = until;
+    }
+    i = next;
+  }
+  return { entries, duration, target };
 }
 
 export function openDocument(data: Project) {
