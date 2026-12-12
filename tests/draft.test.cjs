@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FirestoreSync, stageDraft, hasConflict, recoveredState } = require('../.test-output/lib/firestore-sync.js');
+const {
+  FirestoreSync, stageDraft, hasConflict, recoveredState,
+  isOfflineDraft, pendingDraft, reconnectedState, versionedScript,
+} = require('../.test-output/lib/firestore-sync.js');
 
 function fakeStorage(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
@@ -110,4 +113,113 @@ test('the next queued save uses the full timestamp returned by the first write',
   assert.equal(await write, true);
   assert.deepEqual(calls, ['"1700000000.000001000"', '"1700000000.000002000"']);
   assert.deepEqual(version, { updatedAt: 'new', revision: '1700000000.000003000' });
+});
+
+test('a failed workspace read still allows local edits without PUT, even across storage failures', async t => {
+  const storage = fakeStorage(t);
+  const key = 'scribe:pending:offline';
+  const original = { revision: '1700000000.000001000', title: 'Draft', content: 'Old' };
+  storage.full = false;
+  storage.setItem(key, JSON.stringify(original));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const saved = versionedScript(await FirestoreSync.loadScript('offline'));
+  assert.equal(saved, null);
+  const draft = pendingDraft(JSON.parse(storage.getItem(key)));
+  assert.equal(draft.title, original.title);
+  assert.equal(draft.content, original.content);
+  let state = 'offline';
+  const edit = content => stageDraft('offline', key, draft, { title: 'New', content }, state, next => { state = next; });
+  storage.full = true;
+  edit('Changed');
+  assert.equal(state, 'offline-unavailable');
+  assert.equal(isOfflineDraft(state), true);
+  storage.full = false;
+  edit('Newest');
+  assert.equal(state, 'offline');
+  const copy = pendingDraft(JSON.parse(storage.getItem(key)));
+  assert.equal(copy.content, 'Newest');
+  assert.equal(copy.revision, original.revision);
+  assert.equal(FirestoreSync.hasPending('offline'), false);
+  await FirestoreSync.flush('offline');
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.calls[0].arguments[1].method, undefined);
+});
+
+test('retry checks full revisions and cannot bypass a prior conflict or a storage warning', () => {
+  const current = { revision: '1700000000.000002000', updatedAt: 'same-millisecond' };
+  const draft = { ...current, title: '', content: '' };
+  assert.equal(versionedScript(current), current);
+  assert.equal(reconnectedState(current, draft, false), 'recovered');
+  assert.equal(reconnectedState(current, draft, true), 'unavailable');
+  for (const unsafe of [
+    { ...draft, revision: '1700000000.000001000' },
+    { ...draft, revision: undefined },
+    { ...draft, conflict: true },
+  ]) {
+    assert.equal(reconnectedState(current, pendingDraft(unsafe), false), 'stale');
+    assert.equal(reconnectedState(current, pendingDraft(unsafe), true), 'stale-unavailable');
+  }
+  for (const revision of [undefined, '', '0', '01.123456789', '253402300800.000000000', 123]) {
+    assert.equal(versionedScript({ revision }), null);
+  }
+});
+
+test('a malformed or incomplete recovery record is never promoted to a blank draft', () => {
+  for (const value of [null, [], {}, { title: 'A' }, { content: '' }, { title: '', content: 3 }]) {
+    assert.equal(pendingDraft(value), null);
+  }
+  const empty = pendingDraft({ title: '', content: '', fullData: { text: 'Old' } });
+  assert.equal(empty.title, '');
+  assert.equal(empty.content, '');
+  assert.equal('fullData' in empty, false);
+});
+
+test('stalled or abandoned reads release the editor without accepting a late response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise(resolve => {
+    calls.push(signal);
+    signal.addEventListener('abort', () => resolve(Response.json({ id: 'timeout', revision: '1.000000000' })));
+  }));
+  const controller = new AbortController();
+  const expired = FirestoreSync.loadForEditing('timeout', controller.signal);
+  t.mock.timers.tick(15000);
+  assert.equal(await expired, null);
+  assert.equal(controller.signal.aborted, false);
+  const retry = FirestoreSync.loadForEditing('timeout', controller.signal);
+  controller.abort();
+  assert.equal(await retry, null);
+  assert.equal(await FirestoreSync.loadForEditing('timeout', controller.signal), null);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(signal => signal.aborted));
+});
+
+test('a successful HTTP status without a valid write receipt cannot erase the backup', async t => {
+  const storage = fakeStorage(t);
+  storage.full = false;
+  const key = 'scribe:pending:receipt';
+  const version = { revision: '1700000000.000001000' };
+  const draft = { title: 'Title', content: 'Keep this' };
+  const replies = [
+    new Response('<html>Unavailable</html>'),
+    Response.json({ id: 'another', revision: '1700000000.000002000' }),
+    Response.json({ id: 'receipt', revision: '1700000000.000003000' }),
+  ];
+  const headers = [];
+  t.mock.method(globalThis, 'fetch', (_, options) => {
+    headers.push(options.headers.get('if-match'));
+    return replies.shift();
+  });
+  const states = [];
+  stageDraft('receipt', key, version, draft, 'saved', state => states.push(state));
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await FirestoreSync.flush('receipt'), false);
+    assert.equal(states.at(-1), 'failed');
+    assert.equal(JSON.parse(storage.getItem(key)).content, draft.content);
+  }
+  assert.equal(await FirestoreSync.flush('receipt'), true);
+  assert.equal(states.at(-1), 'saved');
+  assert.equal(storage.getItem(key), null);
+  assert.deepEqual(headers, Array(3).fill('"1700000000.000001000"'));
+  assert.equal(version.revision, '1700000000.000003000');
 });

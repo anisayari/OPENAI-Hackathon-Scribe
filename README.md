@@ -89,7 +89,12 @@ browser or proxy logs. Replace it with the ID-based link.
 
 Edits queue independently for each document. The workspace merges quick
 title and body changes and flushes pending updates when a tab becomes hidden.
-If the network fails, use **Save now** to retry. When another editor changes
+If a save fails, use **Save now** to retry. When the editor itself loads but
+the workspace is unreachable, a pending edit in this tab can still be opened,
+edited and downloaded. This local copy includes only the title and text.
+**Retry** checks the workspace version and restores the outline and target
+duration without replacing your edits. It sends no update. A missing or
+unverified server copy cannot be overwritten. When another editor changes
 the server version, automatic writes stop. **Compare with server version**
 shows the saved title and text. Download a copy before choosing **Use server
 version** to discard local changes, or confirm **Save now** to replace the

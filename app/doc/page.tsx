@@ -3,7 +3,10 @@
 import Link from 'next/link';
 import { Suspense, useMemo, useState, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FirestoreSync, hasConflict, recoveredState, stageDraft, type Changes, type DraftState } from '@/lib/firestore-sync';
+import {
+  FirestoreSync, hasConflict, isOfflineDraft, pendingDraft, reconnectedState, recoveredState,
+  stageDraft, type Changes, type DraftState,
+} from '@/lib/firestore-sync';
 import { cleanDocument, openDocument, sectionsFromEditor } from '@/lib/script-document';
 import { isProject, projectUrl, validId, type Project } from '@/lib/project-stream';
 import DocumentEditor from '@/components/DocumentEditor';
@@ -19,6 +22,9 @@ const labels: Record<DraftState, string> = {
   saved: 'Saved',
   failed: 'Save failed. Keep this tab open and retry.',
   local: 'Draft in this tab only',
+  offline: 'Recovered title and text in this tab. Check the server before saving.',
+  'offline-unavailable': 'Server and browser storage unavailable. Download your edits before leaving.',
+  recovered: 'Server version checked. Save your recovered edits when ready.',
   stale: 'Recovered edits. The server copy has changed. Check both versions before saving.',
   'stale-unavailable': 'The server copy has changed and browser storage is unavailable. Download your edits before leaving.',
   unavailable: 'Browser storage unavailable. Download a copy before leaving.',
@@ -47,6 +53,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
   const latest = useRef<Manuscript | null>(null);
   const original = useRef<Project>({});
   const active = useRef(false);
+  const canFlush = useRef(false);
   const creating = useRef(false);
   const key = id ? 'scribe:pending:' + id : 'scribe:draft:' + draft;
 
@@ -62,24 +69,30 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
         if (!controller.signal.aborted) router.replace(projectUrl(data));
         return;
       }
-      const saved = id ? await FirestoreSync.loadScript(id, controller.signal) : null;
+      const saved = id ? await FirestoreSync.loadForEditing(id, controller.signal) : null;
       if (controller.signal.aborted) return;
-      if (id && !saved) throw new Error();
       let recovery: unknown;
       try {
         recovery = JSON.parse(sessionStorage.getItem(key) || 'null');
       } catch {
         if (!saved) throw new Error();
       }
-      const recovered = isProject(recovery) ? recovery : null;
+      const recovered = id ? pendingDraft(recovery) : isProject(recovery) ? recovery : null;
       if (!saved && !recovered) throw new Error();
       original.current = saved ?? recovered ?? {};
       if (saved) {
         version.current = { revision: saved.revision, updatedAt: saved.updatedAt };
         if (recovered) setServerCopy(saved);
+      } else if (id && recovered) {
+        version.current = {
+          revision: recovered.revision, updatedAt: recovered.updatedAt, conflict: recovered.conflict,
+        };
+        setStatus('offline');
+        setCompareError('Could not load the server copy.');
       }
       const source = { ...saved, ...recovered };
       const content = openDocument(source);
+      if (typeof recovered?.title === 'string') content.title = recovered.title;
       if (typeof source.content === 'string') content.sections = sectionsFromEditor(content.content);
       latest.current = content;
       setRecord(content);
@@ -89,7 +102,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     initialize().catch(() => {
       if (!controller.signal.aborted) setProblem('This script could not be opened. Check your connection or open the draft in its original tab.');
     });
-    function flush() { if (id) void FirestoreSync.flush(id); }
+    function flush() { if (id && canFlush.current) void FirestoreSync.flush(id); }
     function onVisibility() { if (document.visibilityState === 'hidden') flush(); }
     window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', onVisibility);
@@ -103,16 +116,28 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
   }, [id, draft, legacy, key, router]);
 
   const conflict = hasConflict(status);
+  const offline = isOfflineDraft(status);
   useEffect(() => {
-    if (!conflict || !id || serverCopy || compareError) return;
+    if ((!conflict && !offline) || !id || serverCopy || compareError) return;
     const controller = new AbortController();
-    FirestoreSync.loadScript(id, controller.signal).then(saved => {
+    FirestoreSync.loadForEditing(id, controller.signal).then(saved => {
       if (controller.signal.aborted) return;
-      if (saved) setServerCopy(saved);
-      else setCompareError('Could not load the server copy.');
+      if (!saved) return setCompareError('Could not load the server copy.');
+      setServerCopy(saved);
+      if (!offline || !latest.current) return;
+
+      // A retry is a read, not consent to overwrite. Restore server-only
+      // metadata but keep even keystrokes made while this request was running.
+      const prior = version.current;
+      const { storyline, targetDuration } = openDocument(saved);
+      original.current = saved;
+      latest.current = { ...latest.current, storyline, targetDuration };
+      setRecord(latest.current);
+      version.current = { revision: saved.revision, updatedAt: saved.updatedAt };
+      setStatus(state => reconnectedState(saved, prior, state === 'offline-unavailable'));
     });
     return () => controller.abort();
-  }, [conflict, id, serverCopy, compareError]);
+  }, [conflict, offline, id, serverCopy, compareError]);
 
   function update(patch: Changes) {
     if (!latest.current || creating.current) return;
@@ -124,6 +149,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     const storage = id ? version.current : original.current;
     stageDraft(id, key, storage, snapshot, status, state => {
       if (!active.current) return;
+      canFlush.current = !isOfflineDraft(state) && !hasConflict(state);
       if (hasConflict(state) && !conflict) {
         setServerCopy(null);
         setCompareError('');
@@ -134,19 +160,21 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
 
   async function saveNow() {
     const current = latest.current;
-    if (!current || creating.current) return;
+    if (!current || creating.current || offline) return;
     if (id) {
       if (conflict) {
         if (!serverCopy || !confirm('Overwrite the server copy with your recovered edits?')) return;
         // A second concurrent update, even after confirmation, must be reviewed.
         version.current = { revision: serverCopy.revision, updatedAt: serverCopy.updatedAt };
       }
+      canFlush.current = true;
       setStatus('saving');
       let rejected = false;
       const ok = await FirestoreSync.updateScript(id,
         { title: current.title, content: current.content }, version.current, state => {
           if (state === 'stale' && active.current) {
             rejected = true;
+            canFlush.current = false;
             setCompareError('');
             setServerCopy(null);
             setStatus('stale');
@@ -192,7 +220,10 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
     updateScriptContent((latest.current?.content || '') + paragraph.outerHTML);
   }
   function download() {
-    const json = JSON.stringify({ title: documentTitle, content: scriptContent, storyline: storylineData, targetDuration }, null, 2);
+    const json = JSON.stringify({
+      title: documentTitle, content: scriptContent,
+      ...(!offline && { storyline: storylineData, targetDuration }),
+    }, null, 2);
     const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const anchor = document.createElement('a');
     anchor.download = 'scribe-draft.json';
@@ -213,7 +244,8 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <p role="status" className="mr-auto max-w-prose">{labels[status]}</p>
           <button className="py-1 underline underline-offset-2" onClick={download}>Download copy</button>
-          {status !== 'saved' && <button className="rounded bg-gray-900 px-3 py-2 text-white disabled:opacity-50"
+          {offline && !compareError && <p role="status">Checking the server copy…</p>}
+          {!offline && status !== 'saved' && <button className="rounded bg-gray-900 px-3 py-2 text-white disabled:opacity-50"
             onClick={saveNow} disabled={status === 'saving' || (conflict && !serverCopy)}>
             {id ? 'Save now' : 'Save to workspace'}
           </button>}
@@ -227,7 +259,7 @@ function Workspace({ id, draft, legacy }: { id: string | null; draft: string | n
             }
           }}>Use server version</button>}
         </div>
-        {conflict && compareError && (
+        {(conflict || offline) && compareError && (
           <p role="alert" className="mt-2">
             {compareError}{' '}
             {!serverCopy && <button className="underline" onClick={() => setCompareError('')}>Retry</button>}

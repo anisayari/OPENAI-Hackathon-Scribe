@@ -3,11 +3,43 @@ import { isProject, validId, type Project } from './project-stream';
 export type ScriptData = Project & { id?: string; title: string; content: string; targetDuration?: number };
 export type Changes = Partial<Pick<ScriptData, 'title' | 'content' | 'targetDuration'>>;
 export type SyncState = 'pending' | 'saving' | 'saved' | 'failed' | 'stale';
-export type DraftState = SyncState | 'local' | 'unavailable' | 'stale-unavailable';
+export type DraftState = SyncState | 'local' | 'unavailable' | 'stale-unavailable'
+  | 'offline' | 'offline-unavailable' | 'recovered';
 type Listener = (status: SyncState) => void;
 
 export function hasConflict(state: DraftState) {
   return state === 'stale' || state === 'stale-unavailable';
+}
+
+export function isOfflineDraft(state: DraftState) {
+  return state === 'offline' || state === 'offline-unavailable';
+}
+
+// The editor must never fall back to an unconditional write after a failed
+// read or an incomplete response. Other, read-only API clients can still
+// consume legacy scripts without a revision.
+export function versionedScript(value: Project | null): Project | null {
+  if (!value || typeof value.revision !== 'string') return null;
+  const match = /^(0|[1-9]\d{0,11})\.\d{9}$/.exec(value.revision);
+  return match && Number(match[1]) <= 253402300799 ? value : null;
+}
+
+// A pending workspace edit stores the title and body, not the full project.
+// Empty strings can be deliberate edits. Reject partial or malformed records
+// instead of substituting blank fields in a subsequent PUT.
+export function pendingDraft(value: unknown): Project | null {
+  if (!isProject(value) || typeof value.title !== 'string' || typeof value.content !== 'string') return null;
+  return {
+    title: value.title, content: value.content,
+    revision: value.revision, updatedAt: value.updatedAt, conflict: value.conflict === true,
+  };
+}
+
+export function reconnectedState(saved: Project, draft: Project, storageFailed: boolean): DraftState {
+  if (draft.conflict === true || !versionedScript(draft) || draft.revision !== saved.revision) {
+    return storageFailed ? 'stale-unavailable' : 'stale';
+  }
+  return storageFailed ? 'unavailable' : 'recovered';
 }
 
 export function recoveredState(saved: Project, draft: Project): DraftState {
@@ -56,6 +88,12 @@ async function write(id: string, changes: Project, version?: Project): Promise<S
     if (!response.ok) return 'failed';
     if (version) {
       const result = await response.json().catch(() => null);
+      // A proxy can return HTML or a partial response with status 200.
+      // Keep the draft and the old precondition until a write is acknowledged.
+      if (typeof version.revision === 'string' &&
+        (!isProject(result) || !versionedScript(result) || (result.id !== undefined && result.id !== id))) {
+        return 'failed';
+      }
       if (typeof result?.revision === 'string') {
         version.revision = result.revision;
         version.updatedAt = result.updatedAt;
@@ -128,6 +166,22 @@ export class FirestoreSync {
     }
   }
 
+  static async loadForEditing(id: string, signal: AbortSignal): Promise<Project | null> {
+    // A stalled connection must eventually release a recoverable local draft.
+    if (signal.aborted) return null;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, 15000);
+    try {
+      const result = await FirestoreSync.loadScript(id, controller.signal);
+      return controller.signal.aborted ? null : versionedScript(result);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   static async updateScript(id: string, changes: Changes, version?: Project, listener?: Listener) {
     if (!validId(id) || deleting.has(id)) return false;
     schedule(id, changes, 2000, listener, version);
@@ -190,6 +244,9 @@ export function stageDraft(
   } catch {
     backup = false;
   }
+  // Local edits can continue while the server is unreachable. The editor
+  // checks a fresh server revision before enabling either kind of write.
+  if (isOfflineDraft(state)) return notify(backup ? 'offline' : 'offline-unavailable');
   // A full or disabled browser store cannot authorize a remote overwrite.
   if (hasConflict(state)) return notify(backup ? 'stale' : 'stale-unavailable');
   if (!id) return notify(backup ? 'local' : 'unavailable');
